@@ -5062,7 +5062,11 @@ function Hub({ token, onToken, connect, hostId = null, onHost, start, update, sh
                   title={selectedBoundGoalUserTodoCount > 0
                     ? `${t('loopx.goalsPage.openDetail')} · ${t('loopx.todoDock.summary', selectedBoundGoalUserTodoCount)}`
                     : t('loopx.goalsPage.openDetail')}
-                  onClick={() => openGoalDetailReader(selectedBoundGoalId, 'overview', { cadenceThreadId: selected!.id })}
+                  onClick={() => openGoalDetailReader(
+                    selectedBoundGoalId,
+                    selectedBoundGoalUserTodoCount > 0 ? 'tasks' : 'overview',
+                    { cadenceThreadId: selected!.id },
+                  )}
                 >
                   <IconInfo size={14} />
                   <span>{t('loopx.goalsPage.openDetail')}</span>
