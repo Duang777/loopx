@@ -5801,6 +5801,15 @@ button.goal-distance-chip:hover {
 }
 
 @media (max-width: 640px) {
+  .goal-todo-dock.is-mobile-hidden {
+    display: none;
+  }
+  .original-queue-tray {
+    margin-top: 4px;
+  }
+  .original-queue-tray + .original-composer {
+    margin-top: 4px;
+  }
   .composer-slot > .goal-todo-dock {
     width: min(var(--content-w, 48rem), calc(100% - 32px));
     margin: 0 auto 6px;

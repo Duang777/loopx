@@ -28,6 +28,7 @@ export interface GoalTodoDockProps {
   canReply: boolean;
   writable?: boolean;
   activeTurn?: boolean;
+  queuedCount?: number;
   refreshKey?: number;
   onOpenTasks: () => void;
   onAutoSupervise?: (instruction: string) => Promise<void>;
@@ -42,6 +43,7 @@ export function GoalTodoDock({
   canReply,
   writable,
   activeTurn = false,
+  queuedCount = 0,
   refreshKey = 0,
   onOpenTasks,
   onAutoSupervise,
@@ -188,6 +190,7 @@ export function GoalTodoDock({
   const alreadySent = Boolean(canAgentSupervise && planSignature && sentSignature === planSignature);
   const superviseBlocked = busy || activeTurn || alreadySent;
   const subdued = !expanded && (activeTurn || supervising || alreadySent);
+  const mobileHidden = !expanded && !visibleError && !notice && (activeTurn || queuedCount > 0);
   const superviseState = supervising
     ? 'sending'
     : activeTurn
@@ -396,10 +399,11 @@ export function GoalTodoDock({
 
   return (
     <section
-      className={`goal-todo-dock${expanded ? ' is-expanded' : ''}${subdued ? ' is-subdued' : ''}`}
+      className={`goal-todo-dock${expanded ? ' is-expanded' : ''}${subdued ? ' is-subdued' : ''}${mobileHidden ? ' is-mobile-hidden' : ''}`}
       data-testid="goal-todo-dock"
       data-expanded={expanded ? 'true' : 'false'}
       data-subdued={subdued ? 'true' : 'false'}
+      data-mobile-hidden={mobileHidden ? 'true' : 'false'}
       aria-label={t('loopx.todoDock.ariaLabel')}
     >
       <div className="goal-todo-dock-bar">
