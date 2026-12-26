@@ -753,7 +753,6 @@ def test_real_idle_advance_chains_validated_progress_across_file_and_sqlite(
             assert result["status"] == "committed" and result["receipt"]["lineage"]["todo_id"] == selected
             if mode == "selection-gap" and step == 1:
                 from loopx.capabilities.native_chat.managed_goal_continuation import continuation_status
-                from loopx.chat import event_cache
 
                 # Preserve the original phase in new histories. Reproduce the
                 # old startup cleanup only after a later slot actually settled.
@@ -761,9 +760,10 @@ def test_real_idle_advance_chains_validated_progress_across_file_and_sqlite(
                 store.compact_completed_events(older_than_hours=0)
                 history = store.events_after(sid, first["turn_id"], None)
                 assert [e["sequence"] for e in history] == [1, 2, 3, 4, 5]
-                with monkeypatch.context() as legacy:
-                    legacy.setattr(event_cache, "_preserve_native_preparation", lambda _: False)
-                    assert store.compact_completed_events(older_than_hours=0) == 1
+                legacy = store._tx("event.compact_completed", {
+                    "older_than_hours": 0, "preserve_native_preparation": False,
+                })
+                assert legacy["compacted"] == 1
                 history = store.events_after(sid, first["turn_id"], None)
                 assert [(e["kind"], e["sequence"]) for e in history] == [
                     ("turn.queued", 1), ("manager.context", 3), ("native_loopx.result", 4), ("turn.completed", 5),
