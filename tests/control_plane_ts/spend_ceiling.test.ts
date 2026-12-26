@@ -719,13 +719,13 @@ test("a Goal read releases a settled agent hold the Goal total counts", () => wi
   const goalPreview = await manageSpendCeiling({
     runtime_root: root, goal_id: goal, operation: "preview",
     observations: {"": {unit: "tokens", observed: 60, coverage: "complete"}},
-    visible_run_usage: {"run-agent": {tokens: 60, windows: {"24h": true}}},
+    visible_run_usage: {"run-agent": {agent_id: "agent-a", tokens: 60, windows: {"24h": true}}},
   });
   assert.equal((goalPreview.decision as Record<string, unknown>).headroom_before, 40);
   const followUp = await manageSpendCeiling({
     runtime_root: root, goal_id: goal, operation: "admit", request_id: "req-goal",
     observations: {"": {unit: "tokens", observed: 60, coverage: "complete"}},
-    visible_run_usage: {"run-agent": {tokens: 60, windows: {"24h": true}}},
+    visible_run_usage: {"run-agent": {agent_id: "agent-a", tokens: 60, windows: {"24h": true}}},
     launch_bound: {unit: "tokens", amount: 30, source: "host", readback_id: "r2"},
   });
   assert.equal((followUp.decision as Record<string, unknown>).decision, "admit");

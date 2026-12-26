@@ -108,6 +108,15 @@ def _spend_snapshot(runtime_root: Path, goal_id: str) -> Any:
     return snapshot
 
 
+def _run_owner(record: Mapping[str, Any]) -> tuple[str | None, bool]:
+    identity = record.get("settlement_identity")
+    bound = identity.get("agent_id") if isinstance(identity, Mapping) else None
+    owner = record.get("agent_id")
+    if owner is None:
+        return bound, False
+    return owner, bound is not None and owner != bound
+
+
 def _observe_scope(
     snapshot: Any, runtime_root: Path, goal_id: str, unit: str, window: str,
     agent_id: str | None = None, now: Any = None,
@@ -133,7 +142,7 @@ def _observe_scope(
         # row that omits it cannot fall into the aggregate "unknown-goal" bucket.
         {**record, "goal_id": record.get("goal_id") or goal_id}
         for record in snapshot.records
-        if agent_id is None or record.get("agent_id") == agent_id
+        if agent_id is None or _run_owner(record) == (agent_id, False)
     ]
     current = now_utc() if now is None else now
     partial = bool(snapshot.invalid_count)
@@ -292,13 +301,9 @@ def _visible_from_snapshot(
             continue
         # Keep the owner and amount on the same observation. A run ID used
         # by different agents cannot identify a single settlement receipt.
-        agent_id = record.get("agent_id")
-        if isinstance(settlement_identity, Mapping):
-            bound_agent = settlement_identity.get("agent_id")
-            if agent_id is None:
-                agent_id = bound_agent
-            elif bound_agent is not None and agent_id != bound_agent:
-                ambiguous.add(run_id)
+        agent_id, conflict = _run_owner(record)
+        if conflict:
+            ambiguous.add(run_id)
         if run_id in visible and visible[run_id].get("agent_id") != agent_id:
             ambiguous.add(run_id)
         amounts: dict[str, Any] = {}
@@ -318,7 +323,7 @@ def _visible_from_snapshot(
                 for window, cutoff in cutoffs.items()
             }
     for run_id in ambiguous:
-        visible.pop(run_id, None)
+        visible[run_id] = {"owner_conflict": True}
     return visible
 
 

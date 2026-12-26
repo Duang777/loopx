@@ -767,7 +767,8 @@ def test_settled_run_outside_the_rule_window_releases_its_hold(tmp_path: Path) -
 
 @pytest.mark.parametrize(("owner", "bound_owner", "release"), [
     ("agent-a", None, True),
-    (None, None, True),  # Legacy host-native usage identifies only the run.
+    (None, "agent-a", True),
+    (None, None, False),  # No agent aggregate can account for this row.
     ("agent-b", None, False),
     (None, "agent-b", False),
     ("agent-a", "agent-b", False),
@@ -787,6 +788,23 @@ def test_goal_read_respects_agent_ownership_of_settled_usage(
     ])
     assert rc == 0, admitted
     assert admitted["decision"]["decision"] == "admit", admitted["decision"]
+
+    index = root / "goals" / GOAL_ID / "runs" / "index.jsonl"
+    if owner and bound_owner:
+        conflict = _run("run-agent", ago=timedelta(0), agent_id=owner, usage=_usage(input_tokens=60))
+        conflict["settlement_identity"] = {"agent_id": bound_owner}
+        original = index.read_bytes()
+        index.write_bytes(original + json.dumps(conflict).encode() + b"\n")
+        store = next(root.glob("goals/*/scheduler-state/*/*/*.json"))
+        before = store.read_bytes()
+        rc, rejected = _cli(tmp_path, root, [
+            "spend-ceiling", "--goal-id", GOAL_ID, "--agent-id", "agent-a",
+            "--settle", "--request-id", "req-agent", "--run-id", "run-agent",
+            "--actual-amount", "0", "--terminal-evidence", "host run captured",
+        ])
+        assert rc == 1, rejected
+        assert store.read_bytes() == before
+        index.write_bytes(original)
 
     rc, settled = _cli(tmp_path, root, [
         "spend-ceiling", "--goal-id", GOAL_ID, "--agent-id", "agent-a",
@@ -812,7 +830,7 @@ def test_goal_read_respects_agent_ownership_of_settled_usage(
 
     rc, follow_up = _cli(tmp_path, root, [
         "spend-ceiling", "--goal-id", GOAL_ID, "--admit", "--request-id", "req-goal",
-        "--launch-bound-amount", "30", "--launch-bound-unit", "tokens",
+        "--launch-bound-amount", "5", "--launch-bound-unit", "tokens",
         "--launch-bound-source", "host", "--launch-bound-readback-id", "rb-2",
     ])
     assert rc == 0, follow_up
@@ -820,6 +838,14 @@ def test_goal_read_respects_agent_ownership_of_settled_usage(
     held = [r["request_id"] for r in readback["outstanding_reserved"]]
     assert follow_up["decision"]["decision"] == ("admit" if release else "deny")
     assert held == (["req-goal"] if release else ["req-agent"])
+    if release:
+        rc, agent = _cli(tmp_path, root, [
+            "spend-ceiling", "--goal-id", GOAL_ID, "--agent-id", "agent-a", "--preview",
+            "--launch-bound-amount", "30", "--launch-bound-unit", "tokens",
+            "--launch-bound-source", "host", "--launch-bound-readback-id", "rb-3",
+        ])
+        assert rc == 0, agent
+        assert agent["decision"]["decision"] == "deny"
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -831,4 +857,6 @@ def test_ambiguous_run_usage_cannot_mix_agent_amounts_and_windows(tmp_path: Path
         _run("same", ago=timedelta(days=2), agent_id="agent-b", usage=_usage(input_tokens=30)),
     ]
     root = _runtime(tmp_path, rows[::-1] if reverse else rows)
-    assert _visible_run_usage(root, GOAL_ID, {"same": {"tokens"}}) == {}
+    assert _visible_run_usage(root, GOAL_ID, {"same": {"tokens"}}) == {
+        "same": {"owner_conflict": True},
+    }
