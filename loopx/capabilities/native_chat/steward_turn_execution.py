@@ -10,6 +10,7 @@ import sys
 import time
 from typing import Any, Protocol, cast
 
+from ...control_plane.effect_runtime import EffectRuntimeResponseAmbiguous
 from ...control_plane.goals.first_party_host_admission import FirstPartyHostRuntimeRejected
 from ...control_plane.quota.effective_action import EffectiveAction
 from ...control_plane.turn_driver.decision_capture import (
@@ -447,6 +448,8 @@ def execute_steward_turn(
 
     def current_session(observed: dict[str, object] | None, *, returning: bool = False) -> None:
         fresh = host.store.load_turn(session_id, turn_id)
+        if fresh is None:
+            raise ValueError("the accepted Turn is unavailable")
         if returning and managed_turn is not None:
             managed_turn.admit(request, turn=fresh, selection_recovery=selection_recovery, returning=True)
         else:
@@ -459,7 +462,14 @@ def execute_steward_turn(
         *,
         after_reply: bool = False,
     ) -> None:
-        current_session(observed, returning=after_reply)
+        try:
+            current_session(observed, returning=after_reply)
+        except EffectRuntimeResponseAmbiguous:
+            if not (managed_native and after_reply):
+                raise
+            # The answer is still in hand. Re-read the entire read-only admission
+            # once, never the host invocation, lease mutation or settlement.
+            current_session(observed, returning=True)
         if report_lease:
             report_lease_proof()
         if managed_lease and managed_lease_request is not None:
