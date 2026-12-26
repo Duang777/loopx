@@ -16,8 +16,6 @@ import {
   TODO_DECISION_METADATA_FIELDS,
   validateTodoDecisionMetadata,
 } from "./decision_metadata.ts";
-import { normalizeTodoSuperviseRecommendation } from "./supervise_plan.ts";
-
 import { normalizeMonitorConfiguration, type MonitorPollObservation } from "./monitor_metadata.ts";
 
 const STRINGS = new Set(["status", "evidence", "reason", "task_class", "continuation_policy",
@@ -25,7 +23,6 @@ const STRINGS = new Set(["status", "evidence", "reason", "task_class", "continua
 const BOOLEANS = new Set(["clear_priority", "clear_resume_when", "no_followup", "goal_bound", "clear_blocks_agent",
   "global_gate", "clear_global_gate"]);
 const FIELDS = new Set(["append_explore_result_node_refs", "priority", ...STRINGS, ...BOOLEANS, "successor_todo_ids", "monitor_metadata",
-  "supervise_recommendation",
   ...TODO_WORK_REQUIREMENT_FIELDS, ...TODO_OWNERSHIP_INTENT_FIELDS, ...TODO_DECISION_METADATA_FIELDS]);
 
 /** A separate intent namespace preserves the shipped text/note patch and its
@@ -57,10 +54,6 @@ export function normalizeNativePlanningIntent(value: unknown): JsonObject {
     }
     if (field === "required_decision_scopes") {
       intent[field] = normalizeTodoRequiredDecisionScopes(value, field);
-      continue;
-    }
-    if (field === "supervise_recommendation") {
-      intent[field] = normalizeTodoSuperviseRecommendation(value, field);
       continue;
     }
     if (value === null) {

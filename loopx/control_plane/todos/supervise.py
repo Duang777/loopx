@@ -7,54 +7,13 @@ ordering live in ``loopx/control_plane/todos/supervise_plan.ts`` via the
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
 from ..coordination.local_authority import read_canonical_todos_if_promoted
 from ..effect_runtime import effect_runtime_result
-from .contract import TODO_TASK_CLASS_USER_GATE
 from .list_readback import list_goal_todos, resolve_todo_read_source
 from .mutation_api import complete_goal_todo
-
-# Dedicated supervision-only hard-gate action_kind matcher (mirrors Core TS
-# `supervise_plan.ts`). Intentionally kept out of shared `user_gate.py` so
-# quota/decision_scope parity with `quota_selection.ts` and `agent_scope_policy.ts`
-# stays intact.
-_SUPERVISE_HARD_GATE_ACTION_KIND_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:"
-    + "|".join(
-        (
-            r"approv(?:al|als|e|ed|es|ing)",
-            r"boundar(?:y|ies)",
-            r"gat(?:e|ed|es|ing)",
-            r"blockers?",
-            r"credentials?",
-            r"private",
-            r"production",
-            r"leaderboards?",
-            r"submissions?",
-            r"public[_-]claim(?:s|ed)?",
-            r"merg(?:e|ed|es|ing)",
-            r"publish(?:ed|es|ing)?",
-            r"releas(?:e|ed|es|ing)",
-            r"deploy(?:ed|s|ing|ments?)?",
-            r"(?:send(?:s|ing)?|sent)",
-            r"delet(?:e|ed|es|ing|ions?)",
-        )
-    )
-    + r")(?:$|[^a-z0-9])"
-)
-
-
-def is_supervise_hard_gate_todo_item(item: dict[str, Any]) -> bool:
-    """Return True when supervision must hold this user todo as hard_gate_hold."""
-    if str(item.get("task_class") or "").strip().lower() == TODO_TASK_CLASS_USER_GATE:
-        return True
-    action_kind = str(item.get("action_kind") or "").strip().lower()
-    if not action_kind:
-        return False
-    return _SUPERVISE_HARD_GATE_ACTION_KIND_RE.search(action_kind) is not None
 
 
 def _extract_todos(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -91,8 +50,9 @@ def _load_supervise_context(
         todos = [dict(item) for item in canonical["todos"] if isinstance(item, dict)]
     else:
         # Use limit=None + full_text=True so list_goal_todos never runs compactItem(),
-        # preserving decision_scope, required_decision_scopes, supervise_recommendation,
-        # superseded_by, done, archive_state, and dependency links fail-closed.
+        # preserving decision_scope, required_decision_scopes, supervise_recommendation
+        # (and supervise_recommendation_invalid when malformed), superseded_by, done,
+        # archive_state, and dependency links fail-closed.
         snapshot = list_goal_todos(
             registry_path=registry_path,
             goal_id=goal_id,

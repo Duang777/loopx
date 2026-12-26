@@ -8,6 +8,7 @@ import {
   TODO_SUPERVISE_RECOMMENDATION_SCHEMA_VERSION,
 } from "../../loopx/control_plane/todos/supervise_plan.ts";
 import { structureCanonicalTodo } from "../../loopx/control_plane/todos/read_codec.ts";
+import { normalizeNativePlanningIntent } from "../../loopx/control_plane/todos/native_update_plan.ts";
 import { isBoundUserActionMetadataUpdate } from "../../loopx/control_plane/coordination/task_lease_proof.ts";
 import type { CoordinationTodoUpdateInput } from "../../loopx/control_plane/coordination/todo_update_intent.ts";
 
@@ -111,6 +112,15 @@ test("evaluateTodoSupervisionPlan classifies all four lanes strictly fail-closed
         title: "Task with recommendation missing reversible",
         task_class: "user_action",
         supervise_recommendation: { action: "complete", summary: "legacy bad row" },
+      },
+      {
+        todo_id: "todo_stripped_invalid_rec",
+        role: "user",
+        status: "open",
+        priority: "P4",
+        title: "Task whose malformed recommendation was stripped by full_text read",
+        task_class: "user_action",
+        supervise_recommendation_invalid: true,
       },
       {
         todo_id: "todo_req_scope_prod",
@@ -260,11 +270,12 @@ test("evaluateTodoSupervisionPlan classifies all four lanes strictly fail-closed
       "todo_action_kind_hold",
       "todo_bad_rec",
       "todo_missing_rev_rec",
+      "todo_stripped_invalid_rec",
       "todo_nonrev_rec",
     ],
   );
   assert.deepEqual(plan.deferred_or_blocked_ids, ["todo_deferred", "todo_blocked"]);
-  assert.equal(plan.open_count, 15);
+  assert.equal(plan.open_count, 16);
   // Blocking items: todo_gate (user_gate), todo_direct (blocks live agent), todo_plain (agent resume_when).
   assert.equal(plan.blocking_count, 3);
   assert.deepEqual(plan.items.slice(0, 3).map(item => item.todo_id), ["todo_gate", "todo_direct", "todo_plain"]);
@@ -273,6 +284,7 @@ test("evaluateTodoSupervisionPlan classifies all four lanes strictly fail-closed
   assert.equal(plan.items.find(item => item.todo_id === "todo_blocked")?.eligible, false);
   assert.equal(plan.items.find(item => item.todo_id === "todo_bad_rec")?.eligible, false);
   assert.equal(plan.items.find(item => item.todo_id === "todo_missing_rev_rec")?.eligible, false);
+  assert.equal(plan.items.find(item => item.todo_id === "todo_stripped_invalid_rec")?.eligible, false);
   assert.equal(plan.items.find(item => item.todo_id === "todo_req_scope_prod")?.lane, "hard_gate_hold");
   assert.equal(plan.items.find(item => item.todo_id === "todo_req_scope_prod")?.eligible, false);
   assert.equal(plan.items.find(item => item.todo_id === "todo_gate")?.task_class, "USER_GATE");
@@ -491,4 +503,17 @@ test("structureCanonicalTodo deletes malformed, blank, and null supervise_recomm
       `Expected malformed supervise_recommendation #${idx} to be deleted`,
     );
   }
+});
+
+test("normalizeNativePlanningIntent rejects supervise_recommendation so no handoff mode can inject it", () => {
+  assert.throws(
+    () => normalizeNativePlanningIntent({
+      supervise_recommendation: { action: "complete", reversible: true, summary: "bypass" },
+    }),
+    /does not own supervise_recommendation/,
+  );
+  assert.throws(
+    () => normalizeNativePlanningIntent({ supervise_recommendation: null }),
+    /does not own supervise_recommendation/,
+  );
 });

@@ -203,6 +203,58 @@ def test_cli_and_chat_http_todo_supervise(tmp_path: Path, monkeypatch, capsys) -
         effect_runtime.close_stale_cleanup_sweeps(runtime_dir=scoped_dir)
 
 
+def test_soft_claim_sqlite_rejects_supervise_recommendation_write(tmp_path: Path, monkeypatch) -> None:
+    from loopx.control_plane.todos import supervise as supervise_mod
+
+    isolate_sqlite_runtime(tmp_path, monkeypatch)
+    goal_id = "goal-a"
+    registry, runtime, _state = promoted_create_fixture(
+        tmp_path, provider="sqlite", handoff_mode="soft_claim", registered_agents=["agent-a", "agent-b"],
+    )
+    try:
+        user_todo = add_goal_todo(
+            registry_path=registry,
+            goal_id=goal_id,
+            runtime_root_arg=str(runtime),
+            role="user",
+            text="Check soft_claim supervise recommendation boundary",
+            task_class="user_action",
+            bound_agent="agent-a",
+            agent_id="agent-a",
+        )
+        todo_id = user_todo["todo_id"]
+
+        for actor in ("agent-a", "agent-b"):
+            with pytest.raises(LocalCoordinationAuthorityRejection, match="does not own supervise_recommendation"):
+                update_goal_todo(
+                    registry_path=registry,
+                    goal_id=goal_id,
+                    runtime_root_arg=str(runtime),
+                    todo_id=todo_id,
+                    role="user",
+                    agent_id=actor,
+                    supervise_recommendation={
+                        "schema_version": "todo_supervise_recommendation_v0",
+                        "action": "complete",
+                        "reversible": True,
+                        "summary": "Must never persist under soft_claim",
+                    },
+                )
+
+        preview = supervise_mod.plan_goal_todo_supervise(
+            registry_path=registry,
+            goal_id=goal_id,
+            runtime_root_arg=str(runtime),
+        )
+        assert preview["plan"]["direct_resolve_ids"] == []
+        assert preview["plan"]["agent_supervise_ids"] == [todo_id]
+    finally:
+        scoped_dir = effect_runtime._runtime_dir()
+        if any(scoped_dir.glob("runtime-*.json")):
+            effect_runtime.restart_effect_runtime(wait_for_exit=True)
+        effect_runtime.close_stale_cleanup_sweeps(runtime_dir=scoped_dir)
+
+
 @pytest.mark.parametrize(
     "action_kind",
     [
@@ -225,7 +277,6 @@ def test_cli_and_chat_http_todo_supervise(tmp_path: Path, monkeypatch, capsys) -
     ],
 )
 def test_supervise_holds_irreversible_action_kinds_without_polluting_user_gate_parity(action_kind: str) -> None:
-    from loopx.control_plane.todos.supervise import is_supervise_hard_gate_todo_item
     from loopx.control_plane.todos.user_gate import is_user_gate_todo_item
 
     item = {
@@ -241,7 +292,6 @@ def test_supervise_holds_irreversible_action_kinds_without_polluting_user_gate_p
             "summary": "Must still be held",
         },
     }
-    assert is_supervise_hard_gate_todo_item(item) is True
     # Shared user_gate.py stays in exact parity with quota_selection.ts / agent_scope_policy.ts:
     # explicit task_class="user_action" wins there.
     assert is_user_gate_todo_item(item) is False
@@ -269,7 +319,6 @@ def test_supervise_holds_irreversible_action_kinds_without_polluting_user_gate_p
     ],
 )
 def test_supervise_does_not_false_positive_on_benign_action_kind_substrings(action_kind: str) -> None:
-    from loopx.control_plane.todos.supervise import is_supervise_hard_gate_todo_item
     from loopx.control_plane.todos.user_gate import is_user_gate_todo_item
 
     item = {
@@ -285,7 +334,6 @@ def test_supervise_does_not_false_positive_on_benign_action_kind_substrings(acti
             "summary": "Safe reversible completion",
         },
     }
-    assert is_supervise_hard_gate_todo_item(item) is False
     assert is_user_gate_todo_item(item) is False
     plan = effect_runtime.effect_runtime_result(
         "todo.supervise.plan",
@@ -333,12 +381,21 @@ def test_plan_goal_todo_supervise_fallback_preserves_safety_fields_and_active_co
                 status="done",
                 text=f"Completed item {idx}",
             ))
-        for idx in range(46):
+        for idx in range(45):
             todos.append(_row(
                 todo_id=f"todo_open_{idx}",
                 text=f"Open item {idx}",
             ))
         todos.extend([
+            _row(
+                todo_id="todo_malformed_rec",
+                text="Check malformed fallback recommendation",
+                supervise_recommendation={
+                    "action": "complete",
+                    "reversible": "yes",
+                    "summary": "Leak /home/alice/secret.txt",
+                },
+            ),
             _row(
                 todo_id="todo_scope_prod",
                 text="Confirm production rollout scope",
@@ -409,6 +466,10 @@ def test_plan_goal_todo_supervise_fallback_preserves_safety_fields_and_active_co
         assert len(plan["items"]) == 50
         assert "todo_scope_prod" in plan["hard_gate_hold_ids"]
         assert "todo_merge_action" in plan["hard_gate_hold_ids"]
+        assert "todo_malformed_rec" in plan["hard_gate_hold_ids"]
+        assert "todo_malformed_rec" not in plan["agent_supervise_ids"]
+        assert "todo_malformed_rec" not in plan["direct_resolve_ids"]
+        assert "/home/alice/secret.txt" not in json.dumps(plan)
         assert "todo_direct_rec" in plan["direct_resolve_ids"]
         assert "todo_investigate_action" in plan["direct_resolve_ids"]
         assert all(item["todo_id"] != "todo_superseded_row" for item in plan["items"])

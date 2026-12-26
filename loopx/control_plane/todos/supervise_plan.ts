@@ -38,42 +38,15 @@ export const AUTO_SUPERVISE_ALLOWED_DECISION_SCOPE_KINDS: ReadonlySet<string> = 
 ]);
 
 /**
- * Mirrors Core `USER_GATE_ACTION_KIND_HINTS` in `loopx/control_plane/todos/user_gate.py`.
- */
-export const USER_GATE_ACTION_KIND_HINTS: readonly string[] = [
-  "approval",
-  "approve",
-  "boundary",
-  "gate",
-  "blocker",
-  "credential",
-  "private",
-  "production",
-  "leaderboard",
-  "submission",
-  "public_claim",
-];
-
-/**
- * Additional irreversible action kinds held exclusively by Goal todo supervision
- * (even when `task_class: "user_action"` is explicit). Does not alter shared
- * `user_gate.py` / `quota_selection.ts` / `agent_scope_policy.ts` classification.
- */
-export const SUPERVISE_IRREVERSIBLE_ACTION_KIND_HINTS: readonly string[] = [
-  "merge",
-  "publish",
-  "release",
-  "deploy",
-  "send",
-  "delete",
-];
-
-/**
- * Token/delimiter-boundary pattern covering `USER_GATE_ACTION_KIND_HINTS`,
- * `SUPERVISE_IRREVERSIBLE_ACTION_KIND_HINTS`, compound tokens (e.g. `public_claim`),
- * and common inflections (`approved`, `gated`, `merged`, `published`, `released`,
- * `deployed`, `sent`, `deleted`). Prevents false positives on unrelated words such
- * as `investigate`, `delegate`, `mitigate`, `aggregate`, `emerge`, `ascend`, `descend`.
+ * Token/delimiter-boundary pattern covering Core `USER_GATE_ACTION_KIND_HINTS`
+ * (`loopx/control_plane/todos/user_gate.py`) plus supervision-only irreversible
+ * action kinds (`merge`, `publish`, `release`, `deploy`, `send`, `delete`),
+ * compound tokens (e.g. `public_claim`), and common inflections (`approved`,
+ * `gated`, `merged`, `published`, `released`, `deployed`, `sent`, `deleted`).
+ * Kept out of shared `user_gate.py` so quota/decision_scope parity with
+ * `quota_selection.ts` and `agent_scope_policy.ts` stays intact, and prevents
+ * false positives on unrelated words such as `investigate`, `delegate`,
+ * `mitigate`, `aggregate`, `emerge`, `ascend`, `descend`.
  */
 const SUPERVISE_HARD_GATE_ACTION_KIND_RE = new RegExp(
   "(?:^|[^a-z0-9])(?:" + [
@@ -416,7 +389,9 @@ export function evaluateTodoSupervisionPlan(params: JsonObject): TodoSupervisePl
     const boundAgent = asString(todo.bound_agent) || null;
     const blocksAgent = asString(todo.blocks_agent) || null;
     const blocking = isBlockingDownstream(todo, todoId, agentTodos, agentById);
-    const recState = parseRecommendationState(todo.supervise_recommendation);
+    const recState: RecommendationParseState = todo.supervise_recommendation_invalid === true
+      ? { kind: "invalid" }
+      : parseRecommendationState(todo.supervise_recommendation);
     const recommendation = recState.kind === "valid" ? recState.value : null;
 
     let lane: TodoSuperviseLane;
