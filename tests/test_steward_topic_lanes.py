@@ -1420,7 +1420,15 @@ def test_steward_queue_worker_recovers_slot_and_turn_when_lane_setup_raises(
         runtime.close()
 
 
-def test_history_answer_uses_existing_topic_without_creating_one(steward):  # noqa: F811
+def test_history_answer_uses_existing_topic_without_creating_one(steward, monkeypatch):  # noqa: F811
+    from datetime import datetime, timedelta
+    from loopx.capabilities.native_chat import external_conversations
+
+    class ObservationClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return super().now(tz) + timedelta(seconds=30)
+
     store, runtime, provider, transport, binding, _, _ = steward
     profile = "steward-app"
     root = provider.event(profile, "anchor", "Existing report")["message_id"]
@@ -1437,11 +1445,22 @@ def test_history_answer_uses_existing_topic_without_creating_one(steward):  # no
     original = transport.core.read_request(ref)
     assert finish(runtime, original)["status"] == "completed"
     missed, key = question("missed")
-    assert transport.admit(profile, missed, history_review=True)["status"] == "history_answer_held"
-    record = json.loads((transport.root / f"{key}.json").read_text())
-    assert record["source"] == original["source"]
-    assert record["history_answer_hold"] != "original_session_unavailable"
-    assert not (transport.core.root / f"{key}.json").exists()
+    # Observe the verified message after the source freshness interval.
+    with monkeypatch.context() as clock:
+        clock.setattr(external_conversations, "datetime", ObservationClock)
+        assert transport.admit(profile, missed, history_review=True)["status"] == "durably_accepted"
+    recovered = transport.core.read_request(key)
+    assert recovered["source"] == original["source"]
+    assert recovered["session_id"] == original["session_id"]
+    assert recovered["capture_origin"] == "provider_history"
+    assert recovered["context_recovery"]["read_only_review"] is True
+    assert finish(runtime, recovered)["status"] == "completed"
+    path = transport.root / f"{key}.json"
+    assert transport.reconcile_request(path) == 1
+    answer = json.loads(path.read_text())
+    assert answer["status"] == "delivered"
+    assert answer["deliveries"]["terminal.recovery.history.answer.1"]["verified"] is True
+    assert any(root_id == root for _, root_id, _ in provider.topic_writes)
 
     # An unrelated topic has no original Session and cannot borrow this one.
     ancestry.update(root_id="om_missing", parent_id="om_missing", thread_id="omt_missing")

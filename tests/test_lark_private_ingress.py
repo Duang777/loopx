@@ -1566,7 +1566,7 @@ def test_private_ingress_observes_and_recovers_dropped_p2p_thread_reply(source_m
     card = {**f.carrier, "request_ref": "1" * 24, "status": "captured",
             "event": {**f.carrier["event"], "message_id": "om_card", "content": "/triage"}}
     path = f.root / "card.json"
-    for pending in (card, {**card, "triage": {"action": {"operation": "menu"}}}):
+    for pending in (card, {**card, "triage": None}, {**card, "triage": {"action": {"operation": "menu"}}}):
         path.write_text(json.dumps(pending))
         assert list(f.monitor.answer_candidates()) == []
     retired = {**card, "triage": {"retired": "card_delivery_expired"}}

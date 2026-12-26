@@ -553,8 +553,8 @@ class PrivateIngressObserver:
                     continue
                 # Retired read-only cards retain a captured journal without a
                 # Core request. Use the same pending check as live delivery.
-                if any(row.get("status") != "delivered" and triage.pending(row)
-                       and row.get("capture_origin") != "provider_history"
+                if any(row.get("status") != "delivered" and row.get("capture_origin") != "provider_history"
+                       and (not isinstance(row.get("triage", {}), dict) or triage.pending(row))
                        and not (transport.core.root / f"{row['request_ref']}.json").exists() for row in carriers):
                     continue  # Original live captures, including Stop/New, go first.
                 carrier = carriers[-1]
