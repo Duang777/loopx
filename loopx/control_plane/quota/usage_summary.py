@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +102,8 @@ def _accumulate_usage(
     sample: UsageSample,
     suffix: str,
     observed_metrics: set[str],
+    *,
+    precise_cost: bool = False,
 ) -> None:
     bucket[f"input_tokens_{suffix}"] = (
         int(bucket.get(f"input_tokens_{suffix}") or 0) + sample.input_tokens
@@ -117,7 +120,12 @@ def _accumulate_usage(
         observed_metrics.add(f"cache_tokens_{suffix}")
     if sample.cost_usd is not None:
         key = f"cost_usd_{suffix}"
-        accumulated_cost = float(bucket.get(key) or 0.0) + sample.cost_usd
+        if precise_cost:
+            # Sum decimal measurements before converting once to the wire number.
+            # Dropping display rounding alone would expose drift such as 0.1 + 0.2.
+            accumulated_cost = (bucket.get(key) or 0) + Decimal(str(sample.cost_usd))
+        else:
+            accumulated_cost = float(bucket.get(key) or 0.0) + sample.cost_usd
         if not math.isfinite(accumulated_cost):
             raise UsageRowError(f"usage summary {key} must be finite")
         bucket[key] = accumulated_cost
@@ -129,14 +137,15 @@ def _accumulate_usage(
         observed_metrics.add(f"duration_ms_{suffix}")
 
 
-def _round_cost(bucket: dict[str, Any]) -> None:
+def _finalize_cost(bucket: dict[str, Any]) -> None:
     for suffix in ("24h", "7d"):
         key = f"cost_usd_{suffix}"
         if key in bucket:
-            rounded_cost = round(float(bucket[key]), 6)
-            if not math.isfinite(rounded_cost):
+            cost = bucket[key]
+            value = float(cost) if isinstance(cost, Decimal) else round(float(cost), 6)
+            if not math.isfinite(value):
                 raise UsageRowError(f"usage summary {key} must be finite")
-            bucket[key] = rounded_cost
+            bucket[key] = value
 
 
 def _strip_unobserved_usage_metrics(
@@ -166,7 +175,9 @@ def build_usage_summary(
     parse_timestamp: ParseTimestamp,
     runtime_root: Path | None = None,
     now: Any = None,
+    precise_cost: bool = False,
 ) -> dict[str, Any]:
+    """Keep six-decimal status output unless the caller needs measured USD for admission."""
     # A caller that also derives per-run window membership passes its own
     # clock so the total and the membership flags share one cutoff instant.
     current = now_utc() if now is None else now
@@ -250,8 +261,8 @@ def build_usage_summary(
                 totals["progress_signal_run_count_7d"] += 1
                 goal["progress_signal_run_count_7d"] += 1
             if usage_sample is not None:
-                _accumulate_usage(totals, usage_sample, "7d", observed_usage_metrics)
-                _accumulate_usage(goal, usage_sample, "7d", goal_metrics)
+                _accumulate_usage(totals, usage_sample, "7d", observed_usage_metrics, precise_cost=precise_cost)
+                _accumulate_usage(goal, usage_sample, "7d", goal_metrics, precise_cost=precise_cost)
         if generated_at >= cutoff_24h:
             totals["runs_24h"] += 1
             goal["runs_24h"] += 1
@@ -268,8 +279,8 @@ def build_usage_summary(
                 totals["progress_signal_run_count_24h"] += 1
                 goal["progress_signal_run_count_24h"] += 1
             if usage_sample is not None:
-                _accumulate_usage(totals, usage_sample, "24h", observed_usage_metrics)
-                _accumulate_usage(goal, usage_sample, "24h", goal_metrics)
+                _accumulate_usage(totals, usage_sample, "24h", observed_usage_metrics, precise_cost=precise_cost)
+                _accumulate_usage(goal, usage_sample, "24h", goal_metrics, precise_cost=precise_cost)
 
     goal_slots_24h, total_slots_24h = _goal_quota_spend_slots(slot_contributions_24h)
     goal_slots_7d, total_slots_7d = _goal_quota_spend_slots(slot_contributions_7d)
@@ -283,9 +294,9 @@ def build_usage_summary(
         for goal in goals.values():
             goal["project_share_24h"] = round(goal["runs_24h"] / totals["runs_24h"], 3)
 
-    _round_cost(totals)
+    _finalize_cost(totals)
     for goal in goals.values():
-        _round_cost(goal)
+        _finalize_cost(goal)
 
     goal_rows = sorted(
         goals.values(),
