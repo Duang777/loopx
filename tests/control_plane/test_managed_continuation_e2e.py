@@ -1131,7 +1131,7 @@ def _check_choice_retry(controller, first, dispatches, monkeypatch, mode):
     assert rejected["error_code"] == "action_selection_required" and rejected["agent_selection"]["todo_id"] is None
     assert rejected["effects"]["state_written"] and not rejected["effects"]["quota_spent"]
     with monkeypatch.context() as patch:
-        patch.setattr(retry, "_selection_journal", lambda *_: "unknown")
+        patch.setattr(retry, "_attempt_journal", lambda *_: "unknown")
         assert resolve() is None
     recovered = operation + ".precommit-retry.admission-retry"
     assert resolve() == recovered == resolve()
