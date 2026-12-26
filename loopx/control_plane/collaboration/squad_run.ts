@@ -57,7 +57,7 @@ export function projectSquadRun(input: JsonObject): JsonObject {
       const receipt = rows.length === 1 ? rows[0] : undefined;
       const accepted = receipt?.status === "accepted" && receipt.row_status === "accepted";
       return {agent, role, operations: rows.length, accepted, lesson: lesson ? squadDigest(lesson) : null,
-        forwarded: lesson && typeof receipt?.context === "string" ? receipt.context.includes(lesson) : null,
+        forwarded: lesson && typeof receipt?.context === "string" ? receipt.context === lesson : null,
         coverage: accepted ? coverage(receipt.reports) : null,
         usage: accepted ? receipt.usage ?? null : null};
     }),

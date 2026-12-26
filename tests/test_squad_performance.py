@@ -15,14 +15,14 @@ def artifact(report):
     return {"ref": "report.json", "text": raw, "sha256": hashlib.sha256(raw.encode()).hexdigest()}
 
 
-def observed_run(artifacts, **changes):
+def observed_run(artifacts, *, context="method", **changes):
     facts = dict(session_id="sid", turn_id="t", name="QA", version="v1", goal="test",
                  members=[{"agent_id": "reviewer", "role": "QA", "lesson": "method"}],
                  coordinator="lead", agents=["reviewer"], message="start", objective="private objective",
                  start=0, end=9, started="2026-01-01T00:00:00Z", observations=[["model", "high"]],
                  status="complete", lead=None, budget_used=None, deliveries=[{
                      "agent": "reviewer", "status": "accepted", "row_status": "accepted",
-                     "context": "apply method", "reports": panel._evaluations(artifacts),
+                     "context": context, "reports": panel._evaluations(artifacts),
                  }])
     return panel.core("squad.run", **{**facts, **changes})
 
@@ -202,19 +202,27 @@ def test_run_projection_retains_observed_settings_and_excludes_ambiguous_history
         assert run["basis"] is None and run["id"] == original["id"]
 
 
-def test_report_compares_only_matching_tasks_and_never_exposes_raw_evidence():
+@pytest.mark.parametrize(("context", "pairs"), [
+    ("Run check QA-12", 3), ("Run check QA-123", 0), ("Run check QA-13", 0),
+    ("Do not Run check QA-12", 0),
+])
+def test_report_compares_only_matching_tasks_and_never_exposes_raw_evidence(context, pairs):
     def run(index, learned):
-        member = {"agent_id": "reviewer", "role": "QA", "lesson": "method" if learned else ""}
+        member = {"agent_id": "reviewer", "role": "QA", "lesson": "Run check QA-12" if learned else ""}
         return observed_run([artifact({"suite": "checks", "checks": {"a": learned}})],
-                            turn_id=f"{index}-{learned}", members=[member],
+                            turn_id=f"{index}-{learned}", members=[member], context=context,
                             objective=f"private task {index}", message=f"start private task {index}")
 
     runs = [run(i, flag) for i in range(3) for flag in (True, False)]
     data = panel.core("squad.report", ok=True, name="QA", session_id="sid", runs=runs, skipped=0, truncated=False)
     analysis = data["analysis"]
-    assert analysis["pairs"] == 3 and analysis["coverage"] == [100, 0]
+    assert analysis["pairs"] == pairs
+    if not pairs:
+        assert not analysis["total"]["lessons"]
+        return
+    assert analysis["coverage"] == [100, 0]
     for metric in ("total", "uncached"):
         assert analysis[metric]["average"] == [None, None]
         lesson, = analysis[metric]["lessons"]
         assert lesson["advice"] == "keep" and lesson["distinct"] == 3 and lesson["delta"] is None
-    assert all(private not in json.dumps(data) for private in ("private task", "apply method", "checks"))
+    assert all(private not in json.dumps(data) for private in ("private task", "Run check QA-12", "checks"))
