@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, rename, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import {
   projectConversationIdentity,
   resolveConversationScope,
@@ -56,6 +56,7 @@ export {
   acceptManagedTurn,
   claimNextQueuedTurn,
 } from "./chat_managed_turn_store.ts";
+import { BARE_SHA256_PATTERN as BARE_SHA256 } from "../content_digest.ts";
 import { readPagedHistoryMessagesUnlocked } from "./chat_session_history.ts";
 export {
   appendMessage,
@@ -68,7 +69,6 @@ export const CHAT_STORE_SCHEMA_VERSION = "loopx_chat_store_v1";
 const MANAGED_INITIAL_INPUT_SCHEMA = "loopx_managed_initial_input_v0";
 const MANAGER_AGENT_GOAL_ID = "loopx-manager";
 const PROJECT_CONTEXT_VERSION = 2;
-const BARE_SHA256 = /^[0-9a-f]{64}$/;
 const SLOT_PATTERN = /^[a-z][a-z0-9-]{0,23}$/;
 const RESUMABLE_SESSION_STATES = new Set(["ready", "busy", "stale", "resuming"]);
 const MODEL_SETTING_STATES = new Set(["ready", "busy", "resuming", "resume_failed"]);
@@ -1364,6 +1364,13 @@ export async function bindManagedWorktree(params: JsonObject): Promise<JsonObjec
   return await withChatLocks(paths, [sPath], async () => {
     const parsed = await loadSessionParsed(sPath, paths);
     const row = parsed?.value;
+    const sibling = restored && typeof row?.managed_worktree === "string"
+      && typeof row.managed_workspace_path === "string" && source !== null
+      && row.managed_worktree_source === source && /^[a-f0-9]{64}$/.test(source)
+      && typeof row.managed_worktree_registration === "string" && registration !== row.managed_worktree_registration
+      && /^[a-f0-9]{64}$/.test(registration) && basename(dirname(row.managed_worktree)) === "loopx-" + sid
+      && basename(row.managed_worktree) === basename(row.managed_workspace_path)
+      && target === row.managed_worktree + ".recovered";
     if (
       !row ||
       !jsonDeepEqualWithNumbers(row, parsed.numbers, expected, expectedNumbers) ||
@@ -1374,7 +1381,7 @@ export async function bindManagedWorktree(params: JsonObject): Promise<JsonObjec
       !isAbsolute(target) ||
       (source === null && !restored) ||
       Object.hasOwn(row, "managed_worktree") !== restored ||
-      (restored && (row.managed_worktree !== target || row.continue_goal !== true))
+      (restored && (row.continue_goal !== true || (row.managed_worktree !== target && !sibling)))
     ) {
       throwChatValueError("the original managed Session changed during workspace preparation");
     }
