@@ -2,14 +2,15 @@
 
 <!-- welcome-wagon:small-first-outcome -->
 
-> **先完成一件真实的小事。** 你不需要读完 Dev Book、理解全部 CLI，或先修改
-> Kernel。选择下面一条路线，留下一个可验证结果，再决定是否继续深入。
+跑一个测试，再回到同一个 Goal 核对结果。也可以[选择其他参与方式](#choose-finish-line)。
 
-**[For Agent](#for-agent)** · 在 Goal 里留下一份可复核的结果。
+!!! tip "Highlights · v2.4.5 → v2.4.9"
 
-**[For Human](#for-human)** · 在 Workbench 里验收，缺什么就让 Agent 补什么。
+    **[For Agent](#for-agent)** · 接手托管会话后，核对工作目录，沿用上一轮已验证的结果。
 
-中文与英文页面是语义镜像；章节、行动、命令、链接目标或边界出现实质差异都属于文档缺陷。
+    **[For Human](#for-human)** · 在侧栏单独查看管家会话，拖动调整追问顺序，查看 Antigravity 子 Agent 的进展。
+
+    **[验收改动](#review-changes)** · 在 Loop 或 Goal 里对照本轮差异和测试报告。[已有项目如何升级？](#install-cli)
 
 <!-- welcome-wagon:four-routes -->
 
@@ -159,13 +160,19 @@ Codex 用 `$loopx`，Claude Code 用 `/loopx`。其他宿主参见
 3. 打开待办的交付报告，看看能否找到具体测试并复跑。如果只看到“通过”，就在原对话里追问：
    “请补上完整命令、测试名和实际运行的测试数。”再回到报告核对结果。
 
-**检查改动范围。** 从 [v2.4.8](https://github.com/loopx-project/loopx/releases/tag/v2.4.8) 起，
+#### 对照报告检查改动 {#review-changes}
+
+从 [v2.4.8](https://github.com/loopx-project/loopx/releases/tag/v2.4.8) 起，
 Loop 和 Goal 视图都能查看这一轮的 Git 或工作树差异。检查源码和依赖是否被意外改动。
 差异为空也要核对测试输出，才能确认测试确实跑了。
 
 **在执行中补充要求。** [v2.4.9](https://github.com/loopx-project/loopx/releases/tag/v2.4.9)
 的侧栏把管家和普通会话分区显示。排队中的消息要等到出队才会写入对话记录。回到原会话，如果有两条追问在排队，可以把“核对跑了哪个测试”
 拖到“总结结果”前面。使用 Antigravity 时，还可以在 Loop 视图里查看子 Agent 的执行情况。
+
+**一起看多张截图。** 如果只有界面测试失败，可以把预期和实际画面放在同一条消息里，请管家指出第一处差异。
+从 [v2.4.6](https://github.com/loopx-project/loopx/releases/tag/v2.4.6) 起，管家、Core 聊天和 Lark
+每条消息最多支持 20 张图片，合计不超过 40 MiB。发送前先遮住敏感信息。
 
 Workbench 仍处于实验阶段。打开工作台不会接管原宿主的会话，界面卡住时可以回原宿主继续。
 

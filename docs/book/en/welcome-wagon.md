@@ -2,16 +2,15 @@
 
 <!-- welcome-wagon:small-first-outcome -->
 
-> **Complete one real small thing first.** You do not need to finish the Dev
-> Book, understand the entire CLI, or modify the Kernel. Choose one route
-> below, leave a verifiable result, and then decide whether to go deeper.
+Run one test, then check the result from the same Goal. Or [pick another route](#choose-finish-line).
 
-**[For Agent](#for-agent)** · Leave a reproducible result in the Goal.
+!!! tip "Highlights · v2.4.5 → v2.4.9"
 
-**[For Human](#for-human)** · Open Workbench to review it and request missing evidence.
+    **[For Agent](#for-agent)** · After a managed handoff, check the working directory and reuse verified results.
 
-The Chinese and English pages are semantic mirrors. A material difference in sections, actions, commands,
-link targets, or boundaries is a documentation defect.
+    **[For Human](#for-human)** · Find Steward chats in their own sidebar section, reorder queued requests and inspect Antigravity subagents.
+
+    **[Review changes](#review-changes)** · Compare the turn’s diff in Loop or Goal with the test report. [Upgrading an existing project?](#install-cli)
 
 <!-- welcome-wagon:four-routes -->
 
@@ -172,7 +171,9 @@ the private sign-in link locally. Keep it out of screenshots and feedback.
    If all you see is “passed”, reply in the same conversation:
    “Please add the exact command, test name and number of tests run.” Check the updated report.
 
-**Check what changed.** Since [v2.4.8](https://github.com/loopx-project/loopx/releases/tag/v2.4.8),
+#### Review changes against the report {#review-changes}
+
+Since [v2.4.8](https://github.com/loopx-project/loopx/releases/tag/v2.4.8),
 both Loop and Goal views show the turn’s Git or worktree diff. For this exercise,
 check for unexpected source or dependency edits. An empty diff alone cannot prove the test ran.
 
@@ -180,6 +181,11 @@ check for unexpected source or dependency edits. An empty diff alone cannot prov
 the sidebar separates Steward chats from regular sessions. Queued messages enter the conversation history when they leave the queue. Return to the original
 thread. If two requests are queued, drag “Check which test ran” above “Summarize
 the result”. With Antigravity, you can also inspect a subagent in the Loop view.
+
+**Review screenshots together.** If the test fails only in the UI, send the expected and actual
+screenshots together and ask the Steward to identify the first visible difference. Since
+[v2.4.6](https://github.com/loopx-project/loopx/releases/tag/v2.4.6), Steward, Core chat and Lark
+support up to 20 images totaling 40 MiB per message. Redact private details first.
 
 Workbench is experimental. Opening it keeps the current host in charge of its session.
 You can continue in that host if the UI gets stuck.
