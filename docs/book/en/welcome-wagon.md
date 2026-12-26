@@ -6,6 +6,10 @@
 > Book, understand the entire CLI, or modify the Kernel. Choose one route
 > below, leave a verifiable result, and then decide whether to go deeper.
 
+**[For Agent](#for-agent)** · Leave a reproducible result in the Goal.
+
+**[For Human](#for-human)** · Open Workbench to review it and request missing evidence.
+
 The Chinese and English pages are semantic mirrors. A material difference in sections, actions, commands,
 link targets, or boundaries is a documentation defect.
 
@@ -124,6 +128,48 @@ A successful first run should prove at least:
 
 See [Connect an existing Git project](chapters/05-connect-existing-project.md) for the complete Agent
 onboarding contract.
+
+### For Agent · Record a result someone can check {#for-agent}
+
+Use the Goal from route A. For a first task, try this in your host:
+
+> Find a documented way to run one test. Run it from the project root
+> and report which test ran. Leave the source and dependencies unchanged.
+
+Check the active Goal with `loopx status`. In the Todo delivery report, include
+the working directory relative to the project, the exact command, the test name
+and the observed result. If the runner selected zero tests, report that gap even
+if it exited successfully. If a dependency is missing, name it and ask before installing.
+
+If you take over a managed session after a [v2.4.9](https://github.com/loopx-project/loopx/releases/tag/v2.4.9)
+handoff, check the active checkout and the last verified turn first. If the test
+already ran and only its name is missing, recover it from the output before rerunning.
+
+### For Human · Review the same Goal in Workbench {#for-human}
+
+Open **LoopX.app** or, on macOS or Linux with the CLI, [install Workbench separately](https://github.com/loopx-project/loopx/blob/main/apps/workbench/docs/install-agent.md)
+with `--no-service` if needed. Run `loopx workbench start --with-core` and open
+the private sign-in link locally. Keep it out of screenshots and feedback.
+
+1. Select the project and Goal from route A. If the Goal is missing, compare
+   `loopx status` in the project with the project open in Workbench before creating another Goal.
+2. In the main conversation, check any pending approval against the task.
+   A request to install dependencies goes beyond this exercise.
+3. Open the Todo’s delivery report. Can you identify the test and rerun it?
+   If all you see is “passed”, reply in the same conversation:
+   “Please add the exact command, test name and number of tests run.” Check the updated report.
+
+**Check what changed.** Since [v2.4.8](https://github.com/loopx-project/loopx/releases/tag/v2.4.8),
+both Loop and Goal views show the turn’s Git or worktree diff. For this exercise,
+check for unexpected source or dependency edits. An empty diff alone cannot prove the test ran.
+
+**Follow up while the Agent works.** In [v2.4.9](https://github.com/loopx-project/loopx/releases/tag/v2.4.9),
+the sidebar separates Steward chats from regular sessions. Return to the original
+thread. If two requests are queued, drag “Check which test ran” above “Summarize
+the result”. With Antigravity, you can also inspect a subagent in the Loop view.
+
+Workbench is experimental. Opening it keeps the current host in charge of its session.
+You can continue in that host if the UI gets stuck.
 
 ## B. Share One Real Experience {#share-feedback}
 

@@ -5,6 +5,10 @@
 > **先完成一件真实的小事。** 你不需要读完 Dev Book、理解全部 CLI，或先修改
 > Kernel。选择下面一条路线，留下一个可验证结果，再决定是否继续深入。
 
+**[For Agent](#for-agent)** · 在 Goal 里留下一份可复核的结果。
+
+**[For Human](#for-human)** · 在 Workbench 里验收，缺什么就让 Agent 补什么。
+
 中文与英文页面是语义镜像；章节、行动、命令、链接目标或边界出现实质差异都属于文档缺陷。
 
 <!-- welcome-wagon:four-routes -->
@@ -118,6 +122,40 @@ Host 没有原生 `/loopx` 入口时，使用
 - 遇到 Goal 选择、identity takeover、凭据或外部写入时，流程停在 Gate。
 
 完整的 Agent 接入合同见[连接你的 Git 项目](chapters/05-connect-existing-project.md)。
+
+### For Agent · 留下别人能复核的结果 {#for-agent}
+
+沿用路线 A 的 Goal。第一次练习可以在宿主里发出这条请求：
+
+> 从项目文档里找出运行单个测试的命令，在项目根目录跑一个测试，告诉我实际跑了哪一条。不要改源码或依赖。
+
+用 `loopx status` 核对当前 Goal。在待办的交付报告里写明工作目录（相对项目根目录）、完整命令、
+测试名和实际结果。即使命令成功退出，若选中了 0 条测试，也要写清楚没跑到测试。缺依赖时，列出缺项，先询问再安装。
+
+在 [v2.4.9](https://github.com/loopx-project/loopx/releases/tag/v2.4.9) 接手托管会话时，
+先核对当前工作目录和上一轮已验证的记录。如果测试已经跑过，只缺测试名，先从已有输出里找，避免重复执行。
+
+### For Human · 在 Workbench 验收同一个 Goal {#for-human}
+
+桌面版直接打开 **LoopX.app**。在 macOS 或 Linux 上使用 CLI 时，若尚未安装工作台，
+先按[安装指南](https://github.com/loopx-project/loopx/blob/main/apps/workbench/docs/install-agent.md)
+用 `--no-service` 单独安装，再运行 `loopx workbench start --with-core`，在本机打开输出的私密登录链接。
+不要把链接放进截图或反馈。
+
+1. 选择路线 A 的项目和 Goal。找不到目标时，先在项目目录运行 `loopx status`，核对工作台打开的项目，避免重复创建。
+2. 在主对话里对照任务检查待审批操作。比如，安装依赖就超出了这次练习的范围。
+3. 打开待办的交付报告，看看能否找到具体测试并复跑。如果只看到“通过”，就在原对话里追问：
+   “请补上完整命令、测试名和实际运行的测试数。”再回到报告核对结果。
+
+**检查改动范围。** 从 [v2.4.8](https://github.com/loopx-project/loopx/releases/tag/v2.4.8) 起，
+Loop 和 Goal 视图都能查看这一轮的 Git 或工作树差异。检查源码和依赖是否被意外改动。
+差异为空也要核对测试输出，才能确认测试确实跑了。
+
+**在执行中补充要求。** [v2.4.9](https://github.com/loopx-project/loopx/releases/tag/v2.4.9)
+的侧栏把管家和普通会话分区显示。回到原会话，如果有两条追问在排队，可以把“核对跑了哪个测试”
+拖到“总结结果”前面。使用 Antigravity 时，还可以在 Loop 视图里查看子 Agent 的执行情况。
+
+Workbench 仍处于实验阶段。打开工作台不会接管原宿主的会话，界面卡住时可以回原宿主继续。
 
 ## B. 反馈一次真实体验 {#share-feedback}
 
