@@ -5,7 +5,12 @@ from collections.abc import Callable, Mapping
 from itertools import product
 from typing import TYPE_CHECKING
 
+from ...chat.session_open import (
+    OAR_RESUME_CWD_FAIL_CLOSED_MESSAGE,
+    OAR_RESUME_CWD_UNVERIFIED_MESSAGE,
+)
 from ...hosts.errors import UNSUPPORTED_MODEL_ERROR_CODE
+from ...hosts.oar_error_details import RESUME_CWD_ERROR_CODES
 
 if TYPE_CHECKING:
     from ...chat.runtime import ChatRuntimeController
@@ -205,6 +210,26 @@ def project_native_turn_feedback(
             row = {k: v for k, v in row.items() if k not in _PROJECTION_FIELDS}
         turn_id, text = row.get("turn_id"), row.get("text")
         projected.append(row)
+        if row.get("role") == "error" and not row.get("error_code") and isinstance(text, str):
+            # Older OAR resume-cwd failures wrote only the fixed Core sentence.
+            # Project the typed code on read so clients never parse English prose.
+            if text in {OAR_RESUME_CWD_FAIL_CLOSED_MESSAGE, OAR_RESUME_CWD_UNVERIFIED_MESSAGE}:
+                inferred = (
+                    "oar_resume_cwd_unverified"
+                    if text == OAR_RESUME_CWD_UNVERIFIED_MESSAGE
+                    else "oar_resume_cwd_mismatch"
+                )
+                reader = load_turn if load_turn is not None else getattr(store, "load_turn", None)
+                if isinstance(turn_id, str) and turn_id and callable(reader):
+                    try:
+                        turn = reader(session_id, turn_id)
+                    except (OSError, ValueError):
+                        turn = None
+                    if (turn and turn.get("session_id") == session_id and turn.get("turn_id") == turn_id
+                            and turn.get("error_code") in RESUME_CWD_ERROR_CODES):
+                        inferred = str(turn["error_code"])
+                projected[-1] = {**row, "error_code": inferred}
+            continue
         if (row.get("role") != "agent" or not isinstance(turn_id, str) or not turn_id or not isinstance(text, str)
                 or row.get("session_id", session_id) != session_id):
             continue

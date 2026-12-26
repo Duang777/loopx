@@ -20,6 +20,10 @@ export interface EffectRuntimeErrorPayload {
   details?: string[];
   /** Structured cause for typed host errors (for example ResumeCwdError.reason). */
   reason?: string;
+  /** Saved directory reported by ResumeCwdError(reason="other_cwd"). */
+  saved_cwd?: string;
+  /** Requested directory reported by ResumeCwdError. */
+  requested_cwd?: string;
 }
 
 abstract class EffectRuntimeBoundaryError extends Error {
@@ -33,15 +37,30 @@ abstract class EffectRuntimeBoundaryError extends Error {
   }
 }
 
+export interface EffectRuntimeRequestErrorMeta {
+  readonly savedCwd?: string;
+  readonly requestedCwd?: string;
+}
+
 export class EffectRuntimeRequestError extends EffectRuntimeBoundaryError {
   readonly kind = "request_rejected" as const;
   readonly details?: readonly string[] | undefined;
   readonly reason?: string | undefined;
+  readonly saved_cwd?: string | undefined;
+  readonly requested_cwd?: string | undefined;
 
-  constructor(message: string, code = "invalid_request", details?: readonly string[], reason?: string) {
+  constructor(
+    message: string,
+    code = "invalid_request",
+    details?: readonly string[],
+    reason?: string,
+    meta?: EffectRuntimeRequestErrorMeta,
+  ) {
     super(message, code);
     this.details = details;
     this.reason = reason;
+    this.saved_cwd = meta?.savedCwd;
+    this.requested_cwd = meta?.requestedCwd;
   }
 }
 
@@ -126,6 +145,14 @@ export function effectRuntimeErrorPayload(
     }
     if (error instanceof EffectRuntimeRequestError && error.reason) {
       payload.reason = boundedMessage(error.reason, "Host error reason unavailable");
+    }
+    if (error instanceof EffectRuntimeRequestError && error.saved_cwd) {
+      const saved = error.saved_cwd.replace(/[\r\n]+/g, " ").trim();
+      if (saved && saved.length <= 4096) payload.saved_cwd = saved;
+    }
+    if (error instanceof EffectRuntimeRequestError && error.requested_cwd) {
+      const requested = error.requested_cwd.replace(/[\r\n]+/g, " ").trim();
+      if (requested && requested.length <= 4096) payload.requested_cwd = requested;
     }
     return payload;
   }

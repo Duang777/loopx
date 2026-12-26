@@ -1172,7 +1172,14 @@ def test_handoff_resume_replaces_only_the_unprompted_current_thread(
     if reason != "not_listed" or activity != "empty":
         with pytest.raises(CodexChatAgentError, match="Handoff") as failed:
             resume()
-        assert failed.value.error_code == "resume_failed"
+        expected_code = (
+            "oar_resume_cwd_unlisted"
+            if reason == "not_listed"
+            else "oar_resume_cwd_unverified"
+            if reason in {"listing_unavailable", "cwd_unreported"}
+            else "oar_resume_cwd_mismatch"
+        )
+        assert failed.value.error_code == expected_code
         assert attempts == [current] and not client.prompts
         assert store.load_session(sid)["upstream_thread_id"] == current
     else:
@@ -1496,3 +1503,34 @@ def test_choice_before_selection_uses_same_backoff_as_bound_work(steward, tmp_pa
     assert offer(replayed=True) is None
     assert offer(agent_selection={"host_invoked": True, "todo_id": todo}) is None
     assert offer(turn_start_capability_hook_dispatch={}) is None
+
+
+@pytest.mark.parametrize("provider", ["file", "sqlite"])
+def test_handoff_recovers_idle_resume_failed_session_and_restores_ready_status(
+    steward, tmp_path, monkeypatch, provider,
+):
+    store, runtime, *_ = steward
+    sid, _, post, _, _ = _source(steward, tmp_path, monkeypatch, provider)
+    assert post()[0] == 200
+    before = store.load_session(sid)
+    assert before["agent_id"] == "agy-cli"
+
+    # Simulate an idle resume_failed session caused by OAR resume-cwd mismatch.
+    store.update_session(
+        sid, status="resume_failed", active_turn_id=None, last_error_code="oar_resume_cwd_mismatch",
+    )
+    failed = store.load_session(sid)
+    assert failed["status"] == "resume_failed" and failed["last_error_code"] == "oar_resume_cwd_mismatch"
+
+    # In-place same-executor handoff recovers the session cleanly back to ready.
+    status, reply = post(
+        from_executor="agy-cli", executor="agy-cli",
+        if_permission_mode="unrestricted_explicit", confirm_unrestricted=True,
+        if_session_updated_at=failed["updated_at"],
+    )
+    assert status == 200, reply
+    recovered = store.load_session(sid)
+    assert recovered["status"] == "ready"
+    assert recovered["last_error_code"] is None
+    assert recovered["upstream_thread_id"] != before["upstream_thread_id"]
+    assert recovered["upstream_context_history"][-1]["thread_id"] == before["upstream_thread_id"]

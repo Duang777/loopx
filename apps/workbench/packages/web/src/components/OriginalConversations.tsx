@@ -44,9 +44,11 @@ import {
   parseManagerActiveTurn,
   interruptManagerTurn,
   streamManagerEvents,
+  isOarResumeCwdErrorCode,
   type ManagerActiveTurn,
   type ManagerMessage,
   type ManagerTurn,
+  type OarResumeCwdErrorCode,
   type ChatImage,
 } from '../loopx/manager';
 import { getLoopxHostId } from '../loopx/host-url';
@@ -230,20 +232,46 @@ export function resolveLatestErrorRetryAction(
   return { kind: 'instruct', text: firstUserMsg.text };
 }
 
-function turnError(message: ManagerMessage, prior: boolean, retry?: { onRetry?: () => void; hint?: string }) {
+function localizedErrorMessage(message: ManagerMessage): string {
+  const code = isOarResumeCwdErrorCode(message.errorCode) ? message.errorCode : null;
+  if (code === 'oar_resume_cwd_mismatch') return t('loopx.original.resumeCwdMismatch');
+  if (code === 'oar_resume_cwd_unlisted') return t('loopx.original.resumeCwdUnlisted');
+  if (code === 'oar_resume_cwd_unverified') return t('loopx.original.resumeCwdUnverified');
+  return message.text;
+}
+
+type TurnErrorControls = {
+  onRetry?: () => void;
+  hint?: string;
+  handoff?: { label: string; onClick: () => void; disabled?: boolean; reload?: boolean };
+};
+
+function turnError(message: ManagerMessage, prior: boolean, controls?: TurnErrorControls) {
+  const body = localizedErrorMessage(message);
   if (prior) {
     return <details className="original-prior-error">
       <summary>{t('loopx.handoff.priorError')}</summary>
-      <p className="goal-failure">{message.text}</p>
+      <p className="goal-failure">{body}</p>
     </details>;
   }
-  return <div className="original-fail-card">
+  const hasActions = Boolean(controls?.handoff || controls?.onRetry);
+  return <div className="original-fail-card" data-error-code={message.errorCode || undefined}>
     <div className="original-fail-head">
       <strong>{t('status.error')}</strong>
-      {retry?.onRetry && <button type="button" className="ghost" onClick={retry.onRetry}>{t('common.retry')}</button>}
+      {hasActions && <span className="original-fail-actions">
+        {controls?.handoff && <button
+          type="button"
+          className={controls.handoff.reload ? 'ghost original-fail-handoff' : 'primary original-fail-handoff'}
+          data-resume-handoff="true"
+          disabled={controls.handoff.disabled}
+          onClick={controls.handoff.onClick}>
+          <IconHandover size={14} />{controls.handoff.label}
+        </button>}
+        {controls?.onRetry && <button type="button" className="ghost" onClick={controls.onRetry}>{t('common.retry')}</button>}
+      </span>}
     </div>
-    <p className="goal-failure">{message.text}</p>
-    {retry?.hint && <p className="original-fail-hint" role="note">{retry.hint}</p>}
+    <p className="goal-failure">{body}</p>
+    {controls?.hint && <p className="original-fail-hint" role="note">{controls.hint}</p>}
   </div>;
 }
 
@@ -1462,8 +1490,14 @@ function AgentConversations({
   const latestErrorAction = latestError && !isPriorError(latestError)
     ? resolveLatestErrorRetryAction(history, latestError)
     : null;
+  const latestResumeCwdCode: OarResumeCwdErrorCode | null = latestError && !isPriorError(latestError)
+    && isOarResumeCwdErrorCode(latestError.errorCode)
+    ? latestError.errorCode
+    : null;
+  const latestResumeCwdBlocksRetry = latestResumeCwdCode === 'oar_resume_cwd_mismatch'
+    || latestResumeCwdCode === 'oar_resume_cwd_unlisted';
   const retryTarget = observed && observed.sessionId === selected?.sessionId ? observed : selected;
-  const latestErrorRetry = !canManage || activeTurn || controlBusy || !latestErrorAction
+  const latestErrorRetry = !canManage || activeTurn || controlBusy || !latestErrorAction || latestResumeCwdBlocksRetry
     ? undefined
     : latestErrorAction.kind === 'instruct'
       ? canSendManagedInstruction(retryTarget)
@@ -1562,6 +1596,44 @@ function AgentConversations({
       setControl(undefined);
     },
   });
+  const latestResumeCwdControls: TurnErrorControls | undefined = !latestResumeCwdCode
+    ? latestErrorRetry
+    : (() => {
+        const base: TurnErrorControls = latestResumeCwdCode === 'oar_resume_cwd_unverified' && latestErrorRetry
+          ? { ...latestErrorRetry }
+          : {};
+        if (!canManage || activeTurn) return Object.keys(base).length ? base : undefined;
+        if (executorHandoff.failed) {
+          return {
+            ...base,
+            handoff: {
+              label: t('loopx.switch.retry'),
+              onClick: executorHandoff.retry,
+              disabled: controlBusy || refreshError,
+              reload: true,
+            },
+          };
+        }
+        if (executorHandoff.permissionChanged) {
+          return { ...base, hint: t('loopx.switch.permissionChanged') };
+        }
+        if (executorHandoff.eligible && executorHandoff.destinations.length > 0) {
+          // Prefer opening the confirmation dialog on an in-place refresh of the
+          // same executor when available, never switching executors silently.
+          const preferred = executorHandoff.destinations.find(option => option.inPlace && option.available)
+            ?? executorHandoff.destinations.find(option => option.available);
+          return {
+            ...base,
+            handoff: {
+              label: t('actions.handoffContinue'),
+              onClick: () => executorHandoff.openReview(preferred?.id),
+              disabled: controlBusy || refreshError || !executorHandoff.available,
+            },
+            ...(executorHandoff.unavailableReason ? { hint: executorHandoff.unavailableReason } : {}),
+          };
+        }
+        return Object.keys(base).length ? base : undefined;
+      })();
   const permissionBadge = selected && view.kind === 'history'
     && observed?.sessionId === selected.sessionId && observed.unrestricted ? (
       <span role="status" className="original-permission-badge" data-managed-permission="true"
@@ -1913,7 +1985,7 @@ function AgentConversations({
           </>
         )) : message.role === 'error'
           ? turnError(message, isPriorError(message),
-            message === latestError && !isPriorError(message) ? latestErrorRetry : undefined)
+            message === latestError && !isPriorError(message) ? latestResumeCwdControls : undefined)
           : isHandoffPrep && handoff?.phase === 'completed'
             ? <EntityMarkdown className="markdown original-answer" text={assistantText} />
           : message.waitReason ? <TurnPause reason={message.waitReason} />

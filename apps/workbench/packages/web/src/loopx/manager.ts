@@ -57,6 +57,18 @@ export interface ManagerTurnChanges extends ManagerTurnWorktreeSummary {
   otherWorktrees?: ManagerTurnWorktreeSummary[];
 }
 
+export const OAR_RESUME_CWD_ERROR_CODES = [
+  'oar_resume_cwd_mismatch',
+  'oar_resume_cwd_unlisted',
+  'oar_resume_cwd_unverified',
+] as const;
+
+export type OarResumeCwdErrorCode = typeof OAR_RESUME_CWD_ERROR_CODES[number];
+
+export function isOarResumeCwdErrorCode(code: unknown): code is OarResumeCwdErrorCode {
+  return typeof code === 'string' && (OAR_RESUME_CWD_ERROR_CODES as readonly string[]).includes(code);
+}
+
 /** One stored message of the manager conversation, as the session snapshot serves it. */
 export interface ManagerMessage {
   /** The history endpoint binds these uncharged stops to the original receipt. */
@@ -71,6 +83,8 @@ export interface ManagerMessage {
   id: string;
   role: 'user' | 'agent' | 'error';
   text: string;
+  /** Typed Core error code persisted or projected on role="error" rows. */
+  errorCode?: string;
   createdAt: string | null;
   turnId: string | null;
   /** Present when Core records ingress provenance on a steered user row. */
@@ -1270,9 +1284,13 @@ export function parseManagerHistory(raw: unknown, {
       && record.turn_id && record.message_id === `managed.${record.turn_id}.completed`
       && (reason === 'wait' || reason === 'no_typed_host_result' || reason === 'missing_host_execution_evidence'
         || reason === 'unsupported_host_result_kind') ? reason : undefined;
+    const errorCode = role === 'error' && typeof record.error_code === 'string' && record.error_code.trim()
+      ? record.error_code.trim()
+      : undefined;
     out.push({
       id: String(record.message_id ?? ''),
       role, text,
+      ...(errorCode ? { errorCode } : {}),
       ...(waitReason && { waitReason }),
       ...(delegations.length ? {delegations} : {}),
       ...(gitChanges ? { gitChanges } : {}),

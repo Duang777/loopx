@@ -312,6 +312,34 @@ test("error_mapping converts typed OAR errors and FailureClass outcomes into Loo
     assert.equal(normalized.reason, reason);
     assert.equal(effectRuntimeErrorPayload(normalized).reason, reason);
   }
+  const withPaths = normalizeOarError(Object.assign(new Error("cwd mismatch"), {
+    name: "UnsupportedOptionError",
+    option: "cwd",
+    reason: "other_cwd",
+    savedCwd: "/workspace/original",
+    requestedCwd: "/workspace/worktree",
+  }));
+  assert.equal(withPaths.code, "oar_resume_cwd_mismatch");
+  assert.equal(withPaths.saved_cwd, "/workspace/original");
+  assert.equal(withPaths.requested_cwd, "/workspace/worktree");
+  assert.equal(effectRuntimeErrorPayload(withPaths).saved_cwd, "/workspace/original");
+  assert.equal(effectRuntimeErrorPayload(withPaths).requested_cwd, "/workspace/worktree");
+  const conflictingPaths = normalizeOarError(Object.assign(new Error("cwd conflict"), {
+    name: "UnsupportedOptionError",
+    option: "cwd",
+    reason: "other_cwd",
+    savedCwd: "/workspace/a",
+    details: { saved_cwd: "/workspace/b" },
+  }));
+  assert.equal(conflictingPaths.saved_cwd, undefined);
+  assert.equal(effectRuntimeErrorPayload(conflictingPaths).saved_cwd, undefined);
+  const nonOtherCwdDropsSaved = normalizeOarError(Object.assign(new Error("not listed"), {
+    name: "UnsupportedOptionError",
+    option: "cwd",
+    reason: "not_listed",
+    savedCwd: "/workspace/ignored",
+  }));
+  assert.equal(nonOtherCwdDropsSaved.saved_cwd, undefined);
   const nestedReason = normalizeOarError(Object.assign(new Error("cwd"), {
     name: "UnsupportedOptionError", option: "cwd", details: { reason: "not_listed" },
   }));

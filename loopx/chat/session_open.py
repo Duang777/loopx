@@ -84,7 +84,7 @@ from ..control_plane.turn_driver.execution_profile import managed_execution_prof
 from ..control_plane.turn_driver.host_binding import MANAGED_TURN_HOST
 from ..file_lock import exclusive_cross_runtime_file_lock, exclusive_file_lock
 from ..hosts.kiro_cli import KIRO_CLI_CHAT_AGENT_ID, kiro_cli_chat_command
-from ..hosts.oar_error_details import RESUME_CWD_ERROR_CODES
+from ..hosts.oar_error_details import RESUME_CWD_ERROR_CODES, resume_cwd_error_code
 from .coordination import PROJECT_CONTEXT_VERSION
 
 if TYPE_CHECKING:
@@ -105,8 +105,16 @@ OAR_RESUME_CWD_FAIL_CLOSED_MESSAGE = (
     "safety check or silently start a fresh upstream session and discard conversation history. "
     "Use Handoff to continue the work in a new Agent session."
 )
+OAR_RESUME_CWD_UNVERIFIED_MESSAGE = (
+    "The previous Agent conversation could not be restored because Core could not verify its saved "
+    "directory for this Session's verified workspace. Retry after checking the local runtime, or "
+    "use Handoff to continue the work in a new Agent session."
+)
 OAR_RESUME_CWD_HANDOFF_ACTION = (
     "Use Handoff to continue the existing work in a new Agent session; do not retry resume on this Session."
+)
+OAR_RESUME_CWD_RETRY_OR_HANDOFF_ACTION = (
+    "Retry after checking the local runtime, or use Handoff to continue the existing work in a new Agent session."
 )
 
 
@@ -1675,30 +1683,43 @@ class ChatSessionLifecycleMixin:
             preserve_error = error_code == "model_auth_unavailable" or (
                 (settings_changed or refresh_oar_model) and error_code == "unsupported_configuration"
             )
+            is_resume_cwd, resume_cwd_reason = _oar_resume_cwd_failure(exc)
+            host = _oar_host_failure(exc)
+            cwd_error_code = (
+                resume_cwd_error_code(host.code, resume_cwd_reason)
+                if is_resume_cwd and host is not None
+                else None
+            )
+            recorded_error_code = (
+                error_code if preserve_error else (cwd_error_code or "resume_failed")
+            )
             if not history_restore.invalidated:
                 with commit():
                     self.store.update_session(
                         session_id,
                         status="busy" if accepted_turn_id is not None else "ready" if settings_changed else "resume_failed",
-                        active_turn_id=accepted_turn_id, last_error_code=error_code if preserve_error else "resume_failed")
+                        active_turn_id=accepted_turn_id, last_error_code=recorded_error_code)
             if preserve_error:
                 raise
-            is_resume_cwd, _reason = _oar_resume_cwd_failure(exc)
-            host = _oar_host_failure(exc)
             if host is not None and host.code == "oar_model_confirmation_failed":
                 message = "The executor could not confirm the requested model or reasoning effort. No prompt was sent."
                 gate = {"kind": "host_tool_gate", "summary": message, "next_action": "Retry this conversation."}
             elif is_resume_cwd:
-                message = OAR_RESUME_CWD_FAIL_CLOSED_MESSAGE
+                unverified = cwd_error_code == "oar_resume_cwd_unverified"
+                message = OAR_RESUME_CWD_UNVERIFIED_MESSAGE if unverified else OAR_RESUME_CWD_FAIL_CLOSED_MESSAGE
                 gate = {
                     "kind": "host_tool_gate",
+                    "error_code": cwd_error_code,
                     "summary": message,
-                    "next_action": OAR_RESUME_CWD_HANDOFF_ACTION,
+                    "next_action": (
+                        OAR_RESUME_CWD_RETRY_OR_HANDOFF_ACTION if unverified else OAR_RESUME_CWD_HANDOFF_ACTION
+                    ),
+                    **({"resume_cwd_reason": resume_cwd_reason} if resume_cwd_reason else {}),
                 }
             else:
                 message = "The previous Agent conversation could not be restored."
                 gate = exc.gate if isinstance(exc, CodexChatAgentError) else None
-            raise CodexChatAgentError(message, error_code="resume_failed", gate=gate) from exc
+            raise CodexChatAgentError(message, error_code=cwd_error_code or "resume_failed", gate=gate) from exc
         try:
             if history_restore.checked:
                 history_restore.check()

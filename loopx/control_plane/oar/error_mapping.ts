@@ -89,6 +89,20 @@ function resumeCwdReason(record: Record<string, unknown>): string | undefined {
     ? reason : "listing_unavailable";
 }
 
+function resumeCwdPath(record: Record<string, unknown>, camel: string, snake: string): string | undefined {
+  const details = record.details;
+  const nested = details && typeof details === "object"
+    ? (details as Record<string, unknown>)
+    : undefined;
+  const values = [record[camel], record[snake], nested?.[camel], nested?.[snake]]
+    .filter(value => value !== undefined && value !== null);
+  if (!values.length) return undefined;
+  const [first] = values;
+  return typeof first === "string" && first.trim().length > 0 && values.every(value => value === first)
+    ? first.trim()
+    : undefined;
+}
+
 const INVALIDATING_FAILURE_CLASSES = new Set<FailureClass>([
   "model_unavailable",
   "output_schema",
@@ -186,11 +200,14 @@ export function normalizeOarError(error: unknown): EffectRuntimeRequestError {
       : reason === "listing_unavailable" || reason === "cwd_unreported"
         ? "oar_resume_cwd_unverified"
         : "oar_resume_cwd_mismatch";
+    const savedCwd = reason === "other_cwd" ? resumeCwdPath(record, "savedCwd", "saved_cwd") : undefined;
+    const requestedCwd = resumeCwdPath(record, "requestedCwd", "requested_cwd");
     return new EffectRuntimeRequestError(
       err.message || "OAR could not confirm the saved resume directory",
       code,
       undefined,
       reason,
+      savedCwd || requestedCwd ? { ...(savedCwd ? { savedCwd } : {}), ...(requestedCwd ? { requestedCwd } : {}) } : undefined,
     );
   }
   if (name === "UnsupportedOptionError") {

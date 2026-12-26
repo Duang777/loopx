@@ -1722,7 +1722,9 @@ class ChatRuntimeController(ChatSessionLifecycleMixin):
         if exc.gate:
             payload["gate"] = exc.gate
         self.store.append_event(session_id, turn_id, kind="agent.phase", payload=payload)
-        self.store.append_message(session_id, role="error", text=message, turn_id=turn_id)
+        self.store.append_message(
+            session_id, role="error", text=message, turn_id=turn_id, error_code="oar_abort_unconfirmed",
+        )
 
     def _fail_turn(
         self, session_id: str, turn_id: str, error_code: str, message: str, *,
@@ -1743,7 +1745,7 @@ class ChatRuntimeController(ChatSessionLifecycleMixin):
         if gate:
             payload["gate"] = gate
         self.store.append_event(session_id, turn_id, kind="turn.failed", payload=payload)
-        self.store.append_message(session_id, role="error", text=message, turn_id=turn_id)
+        self.store.append_message(session_id, role="error", text=message, turn_id=turn_id, error_code=error_code)
         self.store.release_active_turn(session_id, turn_id, last_activity_at=completed, last_error_code=error_code)
         session = self.store.load_session(session_id) or {}
         if session.get("continue_goal") is True:
@@ -1884,7 +1886,7 @@ class ChatRuntimeController(ChatSessionLifecycleMixin):
                 session_id, turn_id, kind="agent.phase",
                 payload={"phase": "interrupting", "error_code": err_code, "label": message, "diagnostic": diagnostic},
             )
-            self.store.append_message(session_id, role="error", text=message, turn_id=turn_id)
+            self.store.append_message(session_id, role="error", text=message, turn_id=turn_id, error_code=err_code)
             raise CodexChatAgentError(message, gate=None, error_code=err_code) from exc
         if event_buffer is not None:
             event_buffer.close()
