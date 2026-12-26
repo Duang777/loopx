@@ -147,12 +147,21 @@ def _can_recover_empty_oar_resume(
     native_resume: str | None,
     accepted_turn_id: str | None,
     reason: str | None,
+    host: OarHostError | None = None,
+    work_dir: Path | None = None,
 ) -> bool:
     """Fail-closed boundary for replacing an unstarted OAR upstream thread."""
-    if reason != OAR_EMPTY_RESUME_RECOVERABLE_REASON or not native_resume:
+    if not native_resume or native_resume != session.get("upstream_thread_id"):
         return False
-    if native_resume != session.get("upstream_thread_id"):
-        return False
+    if reason != OAR_EMPTY_RESUME_RECOVERABLE_REASON:
+        # An idle handoff can create an unused thread before the first
+        # delivery needs a checkout. Only this exact transition is eligible.
+        source, target = session.get("managed_workspace_path"), session.get("managed_worktree")
+        if (reason != "other_cwd" or not host or host.code != "oar_resume_cwd_mismatch"
+                or not session.get("upstream_context_history") or not work_dir
+                or not isinstance(source, str) or not Path(source).is_absolute() or source == target
+                or host.saved_cwd != source or host.requested_cwd != target or target != str(work_dir)):
+            return False
     from .endpoint_catalog import OAR_CHAT_RUNTIME_BY_AGENT_ID
 
     if selected_agent not in OAR_CHAT_RUNTIME_BY_AGENT_ID:
@@ -167,6 +176,11 @@ def _can_recover_empty_oar_resume(
                 or saved.get("agent_id") != selected_agent or saved.get("status") == "closed"
                 or saved.get("parked_native_working") or saved.get("native_working_checkpoint")
                 or saved.get("upstream_context_history") != session.get("upstream_context_history")):
+            return False
+        if reason == "other_cwd" and any(
+            saved.get(key) != session.get(key)
+            for key in ("managed_agent_id", "managed_workspace_path", "managed_worktree", "managed_worktree_registration")
+        ):
             return False
         handoff_at = None
         history = saved.get("upstream_context_history")
@@ -1639,6 +1653,7 @@ class ChatSessionLifecycleMixin:
                     return _can_recover_empty_oar_resume(
                         self, session, selected_agent=str(selected_agent), native_resume=native_resume,
                         accepted_turn_id=accepted_turn_id, reason=resume_cwd_reason,
+                        host=_oar_host_failure(exc), work_dir=work_dir,
                     )
 
                 recovered_empty_oar_resume = is_resume_cwd and unprompted()

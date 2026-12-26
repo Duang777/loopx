@@ -146,13 +146,11 @@ export function effectRuntimeErrorPayload(
     if (error instanceof EffectRuntimeRequestError && error.reason) {
       payload.reason = boundedMessage(error.reason, "Host error reason unavailable");
     }
-    if (error instanceof EffectRuntimeRequestError && error.saved_cwd) {
-      const saved = error.saved_cwd.replace(/[\r\n]+/g, " ").trim();
-      if (saved && saved.length <= 4096) payload.saved_cwd = saved;
-    }
-    if (error instanceof EffectRuntimeRequestError && error.requested_cwd) {
-      const requested = error.requested_cwd.replace(/[\r\n]+/g, " ").trim();
-      if (requested && requested.length <= 4096) payload.requested_cwd = requested;
+    if (error instanceof EffectRuntimeRequestError) {
+      for (const key of ["saved_cwd", "requested_cwd"] as const) {
+        const directory = error[key];
+        if (directory && directory.length <= 4096 && !/[\r\n\0]/.test(directory)) payload[key] = directory;
+      }
     }
     return payload;
   }

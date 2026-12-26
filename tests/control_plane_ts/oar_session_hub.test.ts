@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { ResumeCwdError } from "@botiverse/oar";
 import { scriptedRuntime } from "@botiverse/oar/testing";
 import { resolveTestPython } from "../../scripts/test-python.mjs";
 
@@ -324,6 +325,21 @@ test("error_mapping converts typed OAR errors and FailureClass outcomes into Loo
   assert.equal(withPaths.requested_cwd, "/workspace/worktree");
   assert.equal(effectRuntimeErrorPayload(withPaths).saved_cwd, "/workspace/original");
   assert.equal(effectRuntimeErrorPayload(withPaths).requested_cwd, "/workspace/worktree");
+  for (const savedCwd of ["/workspace/original ", "/workspace/original\n"]) {
+    const error = Object.assign(new Error("cwd"), { name: "ResumeCwdError", reason: "other_cwd", savedCwd });
+    assert.notEqual(effectRuntimeErrorPayload(normalizeOarError(error)).saved_cwd, "/workspace/original");
+  }
+  const native = new ResumeCwdError("cwd", {
+    sessionId: "thread", reason: "other_cwd", savedCwd: "/workspace", requestedCwd: "/checkout",
+  });
+  for (const open of [
+    { resume: "other", cwd: "/checkout" }, { resume: "thread", cwd: "/other" },
+    { resume: "thread", cwd: "/checkout", fork: {} }, { cwd: "/checkout" },
+  ]) {
+    const refused = normalizeOarError(native, open);
+    assert.equal(refused.code, "oar_resume_cwd_unverified");
+    assert.equal(refused.saved_cwd, undefined);
+  }
   const conflictingPaths = normalizeOarError(Object.assign(new Error("cwd conflict"), {
     name: "UnsupportedOptionError",
     option: "cwd",
@@ -625,7 +641,8 @@ for await (const line of createInterface({input: process.stdin})) {
     } else {
       const reason = directory === "other" ? "other_cwd"
         : directory === "absent" ? "not_listed" : "listing_unavailable";
-      await assert.rejects(hub.openSession(retry), { reason });
+      await assert.rejects(hub.openSession(retry), directory === "other"
+        ? { reason, saved_cwd: cwd + "/other", requested_cwd: cwd } : { reason });
     }
     const calls = (await readFile(requestLog, "utf8")).trim().split("\n").filter(m => m !== "initialize");
     assert.deepEqual(calls, directory === "transient"
