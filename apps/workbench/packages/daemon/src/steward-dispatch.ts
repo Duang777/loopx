@@ -333,6 +333,7 @@ interface StewardTaskRow {
 const MAX_PLAN_TASKS = 8;
 const TASK_HISTORY_LIMIT = 200;
 const LIVE_THREADLESS_APPROVAL = "status = 'awaiting_approval' AND thread_id IS NULL AND supervision_fenced = 0 AND promoted_goal_id IS NULL";
+const UNCONFIRMED_DISPATCH = "status = 'dispatch_unconfirmed' AND thread_id IS NULL";
 // Reviewing an old receipt can change updated_at. Only a new handoff transfers a thread.
 const THREAD_HANDOFF_ORDER = 'created_at DESC, rowid DESC';
 // Exclude pending reservations from interruption, interaction and result routing.
@@ -827,6 +828,8 @@ export class StewardDispatchService {
       CREATE INDEX IF NOT EXISTS idx_steward_tasks_created ON steward_tasks(created_at);
       CREATE INDEX IF NOT EXISTS idx_steward_tasks_threadless_approval ON steward_tasks(parent_thread_id, created_at)
         WHERE ${LIVE_THREADLESS_APPROVAL};
+      CREATE INDEX IF NOT EXISTS idx_steward_tasks_unconfirmed ON steward_tasks(id, updated_at)
+        WHERE ${UNCONFIRMED_DISPATCH};
       CREATE INDEX IF NOT EXISTS idx_steward_tasks_promoted_goal ON steward_tasks(promoted_goal_id);
       CREATE INDEX IF NOT EXISTS idx_steward_tasks_parent_goal ON steward_tasks(parent_goal_id);
       CREATE INDEX IF NOT EXISTS idx_steward_tasks_parent_thread ON steward_tasks(parent_thread_id);
@@ -1656,14 +1659,29 @@ export class StewardDispatchService {
     return rows.filter(row => this.hasCurrentTaskBinding({ status: 'awaiting_approval', threadId: null, returnRoute: rowReturnRoute(row) }));
   }
 
-  /** Hydrate only the requested card/page. A legacy all-details caller may request multiple batches. */
+  /** Interrupted launches have no thread to find them by, even after the receipt window moves on. */
+  unconfirmedDispatchHeads(): Array<Pick<StewardTaskRecord, 'id' | 'updatedAt'>> {
+    return this.deps.store.db.prepare(`SELECT id, updated_at AS updatedAt FROM steward_tasks
+      INDEXED BY idx_steward_tasks_unconfirmed WHERE ${UNCONFIRMED_DISPATCH}`)
+      .all() as Array<Pick<StewardTaskRecord, 'id' | 'updatedAt'>>;
+  }
+
+  unconfirmedDispatchDetails(ids: string[]): Map<string, StewardTaskRecord> {
+    return this.threadlessDetails(ids, UNCONFIRMED_DISPATCH, []);
+  }
+
   approvalDetails(ids: string[]): Map<string, StewardTaskRecord> {
-    const result = new Map<string, StewardTaskRecord>();
     const decision = this.ownerDecisionFilter();
+    return this.threadlessDetails(ids, `${LIVE_THREADLESS_APPROVAL} AND ${decision.sql}`, decision.args);
+  }
+
+  /** Hydrate only the requested card/page. A legacy all-details caller may request multiple batches. */
+  private threadlessDetails(ids: string[], predicate: string, args: string[]): Map<string, StewardTaskRecord> {
+    const result = new Map<string, StewardTaskRecord>();
     for (let start = 0; start < ids.length; start += TASK_HISTORY_LIMIT) {
       const batch = ids.slice(start, start + TASK_HISTORY_LIMIT);
       const rows = this.deps.store.db.prepare(`SELECT * FROM steward_tasks WHERE id IN (${batch.map(() => '?').join(',')})
-        AND ${LIVE_THREADLESS_APPROVAL} AND ${decision.sql}`).all(...batch, ...decision.args) as unknown as StewardTaskRow[];
+        AND ${predicate}`).all(...batch, ...args) as unknown as StewardTaskRow[];
       for (const row of rows) result.set(row.id, rowToTask(row));
     }
     return result;

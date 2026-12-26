@@ -15,7 +15,6 @@ import type { Store } from './store.js';
 import { StewardEscalationService } from './steward-escalation.js';
 import {
   StewardDispatchService,
-  type ApprovalHead,
   type StewardOwnerStep,
   type StewardReturnRoute,
   type StewardTaskPermissionMode,
@@ -139,9 +138,14 @@ export interface StewardLedgerItem {
 }
 
 // Sort/count lightweight entries with other sources; the wire format still contains full items.
-type LedgerEntry = StewardLedgerItem | {
-  kind: 'approval_ref'; id: string; taskId: string; phase: 'needs_user'; governanceTier: 'supervised'; updatedAt: string;
+type LedgerTaskRef = {
+  kind: 'task_ref'; id: string; taskId: string; phase: 'needs_user' | 'blocked'; governanceTier: 'supervised'; updatedAt: string;
 };
+type LedgerEntry = StewardLedgerItem | LedgerTaskRef;
+
+function ledgerTaskRef({ id, updatedAt }: Pick<StewardTaskRecord, 'id' | 'updatedAt'>, phase: LedgerTaskRef['phase']): LedgerTaskRef {
+  return { kind: 'task_ref', id: `task:${id}`, taskId: id, phase, governanceTier: 'supervised', updatedAt };
+}
 
 function standaloneLedgerTask(task: StewardTaskRecord): StewardLedgerItem {
   const phase: StewardLedgerPhase =
@@ -926,7 +930,7 @@ export class StewardLedgerService {
     tasks: StewardTaskRecord[] = [],
     coreGoals: CoreGoalEntry[] = [],
     coreHealth?: StewardSourceHealthEntry,
-    approvals: ApprovalHead[] = [],
+    taskRefs: LedgerTaskRef[] = [],
   ): string {
     const h = createHash('sha256');
     h.update(
@@ -944,7 +948,7 @@ export class StewardLedgerService {
     for (const s of externalSessions) {
       h.update(`e:${s.agent}:${s.sessionId}:${s.updatedAt ?? ''}:${s.title}:${s.loopx?.goalId ?? ''}\n`);
     }
-    for (const head of approvals) h.update(`a:${head.id}:${head.updatedAt}\n`);
+    for (const ref of taskRefs) h.update(`r:${ref.taskId}:${ref.phase}:${ref.updatedAt}\n`);
     for (const task of tasks) {
       h.update(
         `k:${task.id}:${task.threadId ?? ''}:${task.status}:${task.updatedAt}:${task.promotedGoalId ?? ''}:${task.supervisionFenced ? 1 : 0}\n`,
@@ -1004,7 +1008,13 @@ export class StewardLedgerService {
     const allCandidateThreads = [...activeThreads, ...recentArchived];
     const { health: lsHealth, coverage: lsCoverage, externalSessions } = this.computeLocalSessionsHealth(true);
     const stewardTasks = this.dispatch.recentProjectionTasks();
-    const approvals = this.dispatch.approvalHeads();
+    const taskRefs = this.dispatch.approvalHeads().map(head => ledgerTaskRef(head, 'needs_user'));
+    // Recent receipts already include interrupted launches. Keep older ones
+    // discoverable without displacing history or decoding every task on each page.
+    const recentIds = new Set(stewardTasks.map(task => task.id));
+    for (const head of this.dispatch.unconfirmedDispatchHeads()) {
+      if (!recentIds.has(head.id)) taskRefs.push(ledgerTaskRef(head, 'blocked'));
+    }
     const revision = this.buildRevisionKey(
       true,
       allCandidateThreads,
@@ -1014,7 +1024,7 @@ export class StewardLedgerService {
       stewardTasks,
       coreSource.goals,
       coreSource.health,
-      approvals,
+      taskRefs,
     );
 
     let allItems: LedgerEntry[];
@@ -1236,9 +1246,7 @@ export class StewardLedgerService {
         });
       }
 
-      for (const { id, updatedAt } of approvals) {
-        allItems.push({ kind: 'approval_ref', id: `task:${id}`, taskId: id, updatedAt, phase: 'needs_user', governanceTier: 'supervised' });
-      }
+      for (const ref of taskRefs) allItems.push(ref);
       allItems.sort((a, b) => {
         const pa = PHASE_PRIORITY[a.phase] ?? 99;
         const pb = PHASE_PRIORITY[b.phase] ?? 99;
@@ -1298,10 +1306,12 @@ export class StewardLedgerService {
     }
 
     const page = allItems.slice(start, start + limit);
-    const details = this.dispatch.approvalDetails(page.flatMap(item => item.kind === 'approval_ref' ? [item.taskId] : []));
+    const refs = page.filter(item => item.kind === 'task_ref');
+    const approvals = this.dispatch.approvalDetails(refs.filter(ref => ref.phase === 'needs_user').map(ref => ref.taskId));
+    const unconfirmed = this.dispatch.unconfirmedDispatchDetails(refs.filter(ref => ref.phase === 'blocked').map(ref => ref.taskId));
     const pageItems = page.flatMap((item): StewardLedgerItem[] => {
-      if (item.kind !== 'approval_ref') return [item];
-      const task = details.get(item.taskId);
+      if (item.kind !== 'task_ref') return [item];
+      const task = (item.phase === 'needs_user' ? approvals : unconfirmed).get(item.taskId);
       return task ? [standaloneLedgerTask(task)] : [];
     });
     const nextCursor =

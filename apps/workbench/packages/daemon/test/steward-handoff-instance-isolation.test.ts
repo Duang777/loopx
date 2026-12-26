@@ -1272,6 +1272,8 @@ test('a retired threadless approval does not reappear in the recent window or in
 
 test('plan index and paged ledger decode details only for the selected plan or ledger page', async (t) => {
   const h = await createHandoffIsolationHarness(); t.after(() => h.close());
+  const launches = await pendingPlan(h, 2);
+  h.store.db.prepare("UPDATE steward_tasks SET status = 'dispatch_unconfirmed' WHERE plan_id = ?").run(launches.planId);
   const one = await pendingPlan(h, 2);
   for (let i = 0; i < 26; i++) await pendingPlan(h, 8);
   const marker = JSON.stringify(['evidence reserved for the requested page']);
@@ -1288,16 +1290,24 @@ test('plan index and paged ledger decode details only for the selected plan or l
   assert.equal(decoded, 0);
   const first = h.ledger.ledgerRead({ limit: 1 });
   assert.equal(first.counts.needs_user, 210);
+  assert.equal(first.counts.blocked, 2);
   assert.equal(first.items[0]!.task!.doneWhen[0], 'evidence reserved for the requested page');
   assert.equal(decoded, 1);
   const second = h.ledger.ledgerRead({ limit: 1, cursor: first.nextCursor });
   assert.equal(second.cacheHit, true);
   assert.notEqual(second.items[0]!.id, first.items[0]!.id);
   assert.equal(decoded, 2);
+  // Only the thread binding changed, outside the history window. Drop the
+  // standalone reference without waiting for the recent receipts to change.
+  h.store.db.prepare('UPDATE steward_tasks SET thread_id = ? WHERE id = ?').run('bound', launches.tasks[0]!.id);
+  const bound = h.ledger.ledgerRead({ limit: 1 });
+  assert.notEqual(bound.revision, second.revision);
+  assert.equal(bound.counts.blocked, 1);
+  assert.equal(decoded, 3);
   assert.throws(() => h.ledger.inbox.readApprovalPlan(one.tasks[0]!.id), /not_found/, 'a sibling ID is not a whole plan');
   const card = h.ledger.inbox.readApprovalPlan(one.planId);
   assert.deepEqual(card.tasks.map(task => task.taskId), one.tasks.map(task => task.id).reverse());
-  assert.equal(decoded, 4);
+  assert.equal(decoded, 5);
   const realDetails = h.ledger.dispatch.approvalDetails.bind(h.ledger.dispatch);
   const interrupted = t.mock.method(h.ledger.dispatch, 'approvalDetails', (ids: string[]) => {
     const rows = realDetails(ids); rows.delete(one.tasks[0]!.id); return rows;
@@ -1424,6 +1434,19 @@ for (const mode of ['direct', 'approved-plan', 'approved-member'] as const) {
       title, objective: 'Check the draft', readonly: true, cwd: h.ws, clientRequestId: 'request-' + title,
     }));
     const gated = mode === 'direct' ? null : await h.ledger.dispatch.taskPlan({ tasks, requireApproval: true });
+    const addHistory = async (count: number) => {
+      for (let n = 0; n < count; n += 8) {
+        const later = await pendingPlan(h, Math.min(8, count - n));
+        h.ledger.dispatch.rejectPlan(later.planId);
+      }
+    };
+    if (gated) {
+      await addHistory(200);
+      const recent = h.ledger.dispatch.recentProjectionTasks();
+      assert.equal(recent.length, 200);
+      assert.ok(recent.every(task => task.status === 'cancelled'));
+      assert.equal(h.ledger.ledgerRead().counts.needs_user, 3);
+    }
     const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const create = h.manager.createThread.bind(h.manager);
     t.mock.method(h.manager, 'createThread', async (...args: Parameters<typeof create>) => {
@@ -1436,18 +1459,39 @@ for (const mode of ['direct', 'approved-plan', 'approved-member'] as const) {
       : h.ledger.dispatch.taskPlan({ tasks });
     try {
       await entered.promise;
-      const planId = h.ledger.dispatch.listTasks().find(task => task.planId !== control.planId)!.planId!;
+      const planId = gated?.planId ?? h.ledger.dispatch.listTasks({ status: 'dispatch_unconfirmed' })[0]!.planId!;
       const sibling = mode === 'approved-member' ? gated!.tasks[1] : undefined;
       const admitted = h.ledger.dispatch.listTasks({ planId }).filter(task => task.id !== sibling?.id);
       assert.equal(admitted.length, sibling ? 1 : 2);
-      assert.equal(h.ledger.ledgerRead().counts.blocked, admitted.length);
-      for (let n = 0; n < 208; n += 8) h.ledger.dispatch.rejectPlan((await pendingPlan(h, 8)).planId);
+      const checkBlocked = (ledger: StewardLedgerService) => {
+        const ids: string[] = [];
+        let cursor: string | null = null;
+        do {
+          const page = ledger.ledgerRead({ cursor, limit: 1 });
+          assert.equal(page.counts.blocked, admitted.length);
+          for (const item of page.items) {
+            if (item.phase !== 'blocked') continue;
+            assert.equal(item.taskStatus, 'dispatch_unconfirmed');
+            assert.equal(item.jumpTarget, null);
+            ids.push(item.taskId!);
+          }
+          cursor = page.nextCursor;
+        } while (cursor);
+        assert.deepEqual(ids.sort(), admitted.map(task => task.id).sort());
+      };
+      checkBlocked(h.ledger);
+      if (!gated) {
+        await addHistory(199); // Only one of the two is still in recent history.
+        checkBlocked(h.ledger);
+        await addHistory(9); // Reopen with both outside the window.
+      }
       const dir = join(h.dir, 'snapshot');
       mkdirSync(join(dir, 'data'), { recursive: true });
       h.store.db.prepare('VACUUM INTO ?').run(join(dir, 'data', 'hub.db'));
       const reopened = await createHandoffIsolationHarness({ dir, supervisionEnabled: false });
       try {
         const { ledger } = reopened;
+        checkBlocked(ledger);
         for (const task of admitted) {
           const saved = ledger.dispatch.getTask(task.id)!;
           assert.equal(saved.status, 'dispatch_unconfirmed');
@@ -1473,8 +1517,10 @@ for (const mode of ['direct', 'approved-plan', 'approved-member'] as const) {
           assert.throws(() => ledger.inbox.readApprovalPlan(planId), /not_found/);
         }
         assert.equal(reopened.workerAdapter.prompts.length, 0);
+        assert.equal(reopened.mainAdapter.prompts.length, 0);
       } finally { await reopened.close(); }
     } finally { release.resolve(); await launch; }
+    assert.equal(h.ledger.ledgerRead().counts.blocked, 0);
   });
 
   test(`HTTP approval views omit an admitting ${mode} plan without hiding other or later undecided work`, async (t) => {
