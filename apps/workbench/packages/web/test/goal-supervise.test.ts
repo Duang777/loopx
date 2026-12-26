@@ -1101,3 +1101,84 @@ test('GoalTodoDock keeps mixed direct+agent plan queued after POST clears direct
   assert.equal(retryBtn.props['data-supervise-state'], 'ready');
   act(() => renderer.unmount());
 });
+
+test('GoalTodoDock subdues collapsed chrome while activeTurn or queued and restores full panel on expand', async () => {
+  const todos = [
+    { todo_id: 'u-auto', role: 'user', title: 'Review draft', status: 'open', task_class: 'user_action' },
+  ];
+  globalThis.fetch = (async () => responseJson(coreEnvelope(todos))) as typeof fetch;
+
+  const renderer = renderDock({
+    attentionOpenCount: 1,
+    canReply: true,
+    activeTurn: true,
+    onAutoSupervise: async () => {},
+  });
+  await flush();
+
+  const dockSubdued = renderer.root.findByProps({ 'data-testid': 'goal-todo-dock' });
+  assert.equal(dockSubdued.props['data-subdued'], 'true');
+  assert.ok(String(dockSubdued.props.className).includes('is-subdued'));
+  const statusBtn = renderer.root.findByProps({ 'data-testid': 'goal-todo-dock-supervise-btn' });
+  assert.ok(String(statusBtn.props.className).includes('is-subdued-status'));
+  const chevronBtn = renderer.root.findByProps({ 'data-testid': 'goal-todo-dock-expand-btn' });
+  assert.equal(chevronBtn.props.className, 'goal-todo-dock-chevron-btn');
+
+  // Expanding lifts the subdued mode so the full checklist remains readable and actionable.
+  await act(async () => {
+    chevronBtn.props.onClick();
+    await tick();
+  });
+  const dockExpanded = renderer.root.findByProps({ 'data-testid': 'goal-todo-dock' });
+  assert.equal(dockExpanded.props['data-expanded'], 'true');
+  assert.equal(dockExpanded.props['data-subdued'], 'false');
+
+  // Collapsing back while activeTurn is false returns to crisp ready state (not subdued).
+  await act(async () => {
+    renderer.root.findByProps({ 'data-testid': 'goal-todo-dock-expand-btn' }).props.onClick();
+    await tick();
+  });
+  act(() => {
+    renderer.update(React.createElement(GoalTodoDock, {
+      goalId: 'goal-alpha',
+      token: 'secret-token-value',
+      hostId: 'host-1',
+      attentionOpenCount: 1,
+      canReply: true,
+      activeTurn: false,
+      onOpenTasks: () => {},
+      onAutoSupervise: async () => {},
+    }));
+  });
+  await flush();
+  const dockReady = renderer.root.findByProps({ 'data-testid': 'goal-todo-dock' });
+  assert.equal(dockReady.props['data-subdued'], 'false');
+  assert.equal(dockReady.props['data-mobile-hidden'], 'false');
+
+  // On compact mobile viewports, hide the collapsed dock when activeTurn or queuedCount > 0 so it never stacks over the queue tray.
+  act(() => {
+    renderer.update(React.createElement(GoalTodoDock, {
+      goalId: 'goal-alpha',
+      token: 'secret-token-value',
+      hostId: 'host-1',
+      attentionOpenCount: 1,
+      canReply: true,
+      activeTurn: false,
+      queuedCount: 3,
+      onOpenTasks: () => {},
+      onAutoSupervise: async () => {},
+    }));
+  });
+  await flush();
+  const dockQueued = renderer.root.findByProps({ 'data-testid': 'goal-todo-dock' });
+  assert.equal(dockQueued.props['data-mobile-hidden'], 'true');
+  assert.ok(String(dockQueued.props.className).includes('is-mobile-hidden'));
+
+  // Expanding reveals the checklist even when messages are queued.
+  await act(async () => {
+    renderer.root.findByProps({ 'data-testid': 'goal-todo-dock-expand-btn' }).props.onClick();
+    await tick();
+  });
+  assert.equal(renderer.root.findByProps({ 'data-testid': 'goal-todo-dock' }).props['data-mobile-hidden'], 'false');
+  act(() => renderer.unmount());
+});
