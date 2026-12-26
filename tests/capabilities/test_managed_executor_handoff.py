@@ -56,7 +56,8 @@ def _source(steward, tmp_path, monkeypatch, provider, *, delivery=True):
 
 
 @pytest.mark.parametrize("provider", ["file", "sqlite"])
-def test_idle_peer_handoff_does_not_prepare_delivery(steward, tmp_path, monkeypatch, provider):
+@pytest.mark.parametrize("in_place", [False, True])
+def test_idle_peer_handoff_does_not_prepare_delivery(steward, tmp_path, monkeypatch, provider, in_place):
     store, runtime, *_ = steward
     sid, client, post, service, todo = _source(steward, tmp_path, monkeypatch, provider, delivery=False)
     before = store.load_session(sid)
@@ -75,6 +76,12 @@ def test_idle_peer_handoff_does_not_prepare_delivery(steward, tmp_path, monkeypa
     assert not client.prompts and store.messages(sid) == history
     assert not saved.get("managed_worktree") and not saved.get("continue_goal")
     assert not (runtime.codex_home / "worktrees").exists()
+
+    if in_place:
+        store.update_session(sid, status="resume_failed", last_error_code="resume_failed")
+        assert post(from_executor="agy-cli")[0] == 200
+        saved = store.load_session(sid)
+        assert saved["upstream_context_history"][-1]["agent_id"] == saved["agent_id"]
 
     agent = saved["managed_agent_id"]
     cli(runtime, "todo", "add", "--goal-id", saved["goal_id"], "--role", "agent", "--claimed-by", agent,
@@ -1158,6 +1165,8 @@ def test_machine_loop_default_is_confirmed_and_snapshotted_only_for_new_codex_me
     ("other_cwd", "wrong-source"),
     ("other_cwd", "completed"),
     ("other_cwd", "current-output"),
+    ("not_listed", "same-empty"),
+    ("not_listed", "same-completed"),
     (None, "completed"),
     ("cwd_unreported", "empty"),
     ("listing_unavailable", "empty"),
@@ -1180,6 +1189,12 @@ def test_handoff_resume_replaces_only_the_unprompted_current_thread(
     assert len(history) == 1 and history[0]["thread_id"] != current and history[0]["handoff_at"]
     runtime.adapters.pop(sid).close_session()
 
+    if activity.startswith("same-"):
+        assert post(from_executor="agy-cli")[0] == 200
+        moved = store.load_session(sid)
+        current, history = moved["upstream_thread_id"], moved["upstream_context_history"]
+        runtime.adapters.pop(sid).close_session()
+        activity = activity.removeprefix("same-")
     if activity == "completed":
         ran, _ = store.create_queued_turn(sid, client_turn_id="current-gen-turn-1", message="hi")
         store.update_turn(sid, ran["turn_id"], status="completed", completed_at=ran["created_at"],
@@ -1225,7 +1240,8 @@ def test_handoff_resume_replaces_only_the_unprompted_current_thread(
             if reason in {"listing_unavailable", "cwd_unreported"}
             else "oar_resume_cwd_mismatch"
         )
-        assert failed.value.error_code == expected_code
+        assert failed.value.error_code == "resume_failed"
+        assert failed.value.gate and failed.value.gate["error_code"] == expected_code
         assert attempts == [current] and not client.prompts
         assert store.load_session(sid)["upstream_thread_id"] == current
     else:

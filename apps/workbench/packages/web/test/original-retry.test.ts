@@ -137,6 +137,7 @@ async function mountConversation(ctx: TestContext, options: {
   handoffOwner?: boolean;
   sessionAgentId?: string;
   sessionStatus?: string;
+  lastErrorCode?: string | null;
   capabilities?: Array<Record<string, unknown>>;
   models?: Array<{ id: string; label: string; efforts?: string[] }>;
 }) {
@@ -161,7 +162,7 @@ async function mountConversation(ctx: TestContext, options: {
     session_id: 's1', goal_id: 'g1', managed_agent_id: 'reviewer', agent_id: executor,
     executor_endpoint_id: executor, goal_instance_id: 'inst-1', channel_id: 'agent.reviewer',
     session_mode: 'managed_runtime', status: options.sessionStatus ?? 'ready', updated_at: '2026-12-20T00:00:00Z',
-    transcript_revision: 'r1', input_images: options.inputImages ?? true,
+    last_error_code: options.lastErrorCode, transcript_revision: 'r1', input_images: options.inputImages ?? true,
     active_turn_id: options.activeTurnId ?? null,
     managed_permission: {
       required_mode: options.permissionMode ?? defaultPermission,
@@ -623,4 +624,25 @@ test('typed oar_resume_cwd_unverified offers both Handoff and Retry, while untyp
   const proseCard = prose.ui.root.findByProps({ className: 'original-fail-card' });
   assert.equal(proseCard.findAllByType('button').some(b => String(b.props['data-resume-handoff']) === 'true'), false);
   assert.ok(proseCard.findAllByType('button').some(b => textOf(b) === t('common.retry')));
+});
+
+test('legacy resume failure retains retry and handoff without inventing a directory mismatch', async ctx => {
+  const messages = [
+    { role: 'user', text: 'Review changes', message_id: 'u', turn_id: 'turn' },
+    { role: 'error', text: 'Recovery failed', message_id: 'e', turn_id: 'turn' },
+  ];
+  const options = { handoffOwner: true, sessionAgentId: 'agy-cli', messages };
+  const legacy = await mountConversation(ctx, { ...options, lastErrorCode: 'resume_failed' });
+  const card = legacy.ui.root.findByProps({ className: 'original-fail-card' });
+  assert.equal(textOf(card.findByProps({ className: 'goal-failure' })), 'Recovery failed');
+  assert.ok(card.findAllByType('button').some(b => b.props['data-resume-handoff']));
+  assert.ok(card.findAllByType('button').some(b => textOf(b) === t('common.retry')));
+  const recovered = await mountConversation(ctx, {
+    ...options, lastErrorCode: null, sessionStatus: 'ready',
+    messages: [messages[0], { ...messages[1], error_code: 'oar_resume_cwd_mismatch' }],
+  });
+  const buttons = recovered.ui.root.findByProps({ className: 'original-fail-card' }).findAllByType('button');
+  assert.ok(!buttons.some(b => b.props['data-resume-handoff']));
+  assert.ok(buttons.some(b => textOf(b) === t('common.retry')));
+  assert.equal(recovered.nativePosts.length + recovered.handoffPosts.length, 0);
 });

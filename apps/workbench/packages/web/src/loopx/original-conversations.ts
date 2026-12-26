@@ -195,8 +195,8 @@ function parseOriginalRow(row: Row, goalId: string, agentId: string, instance: s
     ...(row.managed_permission != null && { requiredMode: observedPermission(row) }),
     activeTurnId: typeof row.active_turn_id === 'string' && row.active_turn_id.trim() ? row.active_turn_id.trim() : null,
     status: typeof row.status === 'string' ? row.status : null,
-    ...(typeof row.last_error_code === 'string' && row.last_error_code.trim()
-      ? { lastErrorCode: row.last_error_code.trim() } : {}),
+    lastErrorCode: row.last_error_code === null ? null
+      : typeof row.last_error_code === 'string' ? row.last_error_code : undefined,
     ...(modelValue(row.agent_model_id) ? { modelId: row.agent_model_id } : {}),
     ...(modelValue(row.agent_reasoning_effort) ? { effort: row.agent_reasoning_effort } : {}),
     ...(modelValue(row.requested_agent_model_id) ? { requestedModelId: row.requested_agent_model_id } : {}),

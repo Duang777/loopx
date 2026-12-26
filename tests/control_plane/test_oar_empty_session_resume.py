@@ -325,7 +325,7 @@ def test_started_turn_without_complete_pre_delivery_proof_fails_closed(
             accepted_turn_id=accepted["turn_id"],
         )
 
-    assert exc_info.value.error_code == "oar_resume_cwd_unlisted"
+    assert exc_info.value.error_code == "resume_failed"
     assert exc_info.value.gate and exc_info.value.gate["error_code"] == "oar_resume_cwd_unlisted"
     assert len(client.opens) == 1 and client.opens[0]["resume"] == "old-empty-thread"
     assert store.load_session(sid)["upstream_thread_id"] == "old-empty-thread"
@@ -350,12 +350,12 @@ def test_not_listed_with_prior_upstream_activity_fails_closed(
             accepted_turn_id=accepted["turn_id"],
         )
 
-    assert exc_info.value.error_code == "oar_resume_cwd_unlisted"
+    assert exc_info.value.error_code == "resume_failed"
     assert "Handoff" in str(exc_info.value)
     assert len(client.opens) == 1 and client.opens[0]["resume"] == "old-empty-thread"
     saved = store.load_session(sid)
     assert saved["upstream_thread_id"] == "old-empty-thread"
-    assert saved["last_error_code"] == "oar_resume_cwd_unlisted"
+    assert saved["last_error_code"] == "resume_failed"
     assert sid not in runtime.adapters
 
 
@@ -389,7 +389,7 @@ def test_manual_resume_refuses_unproven_replacement(
     with pytest.raises(CodexChatAgentError, match="Handoff") as caught:
         runtime._ensure_adapter_locked(session, work_dir=work_dir, objective="Resume")
 
-    assert caught.value.error_code == "oar_resume_cwd_unlisted"
+    assert caught.value.error_code == "resume_failed"
     assert len(client.opens) == (1 if case == "earlier-reply" else 2)
     assert store.load_session(sid)["upstream_thread_id"] == "old-empty-thread"
     if case in {"earlier-reply", "late-reply"}:
@@ -414,13 +414,13 @@ def test_directory_mismatch_never_resets_even_for_empty_session(
             session, work_dir=work_dir, objective="Advance", accepted_turn_id=accepted["turn_id"],
         )
 
-    assert exc_info.value.error_code == "oar_resume_cwd_mismatch"
+    assert exc_info.value.error_code == "resume_failed"
     assert "Handoff" in str(exc_info.value)
     assert exc_info.value.gate and exc_info.value.gate.get("resume_cwd_reason") == reason
     assert len(client.opens) == 1 and "resume" in client.opens[0]
     saved = store.load_session(sid)
     assert saved["upstream_thread_id"] == "old-empty-thread"
-    assert saved["last_error_code"] == "oar_resume_cwd_mismatch"
+    assert saved["last_error_code"] == "resume_failed"
 
 
 def test_existing_context_provenance_blocks_empty_ledger_reset(
@@ -522,13 +522,13 @@ def test_other_cwd_with_saved_cwd_stays_fail_closed_for_explicit_handoff(
     monkeypatch.setattr(oar_adapter, "default_oar_client", lambda: client)
     with pytest.raises(CodexChatAgentError, match="Handoff") as caught:
         runtime._ensure_adapter_locked(store.load_session(sid), work_dir=work_dir, objective="Resume")
-    assert caught.value.error_code == "oar_resume_cwd_mismatch"
+    assert caught.value.error_code == "resume_failed"
     assert caught.value.gate and caught.value.gate["error_code"] == "oar_resume_cwd_mismatch"
     assert caught.value.gate["resume_cwd_reason"] == "other_cwd"
     assert len(client.opens) == 1 and client.opens[0].get("resume") == "old-empty-thread"
     saved = store.load_session(sid)
     assert saved["upstream_thread_id"] == "old-empty-thread"
-    assert saved["last_error_code"] == "oar_resume_cwd_mismatch"
+    assert saved["last_error_code"] == "resume_failed"
 
 
 def test_unverified_resume_cwd_surfaces_typed_code_and_projects_legacy_error_rows(
@@ -548,7 +548,7 @@ def test_unverified_resume_cwd_surfaces_typed_code_and_projects_legacy_error_row
             store.load_session(sid), work_dir=work_dir, objective="Advance",
             accepted_turn_id=accepted["turn_id"],
         )
-    assert exc_info.value.error_code == "oar_resume_cwd_unverified"
+    assert exc_info.value.error_code == "resume_failed"
     assert exc_info.value.gate and exc_info.value.gate["error_code"] == "oar_resume_cwd_unverified"
     assert exc_info.value.gate["resume_cwd_reason"] == "listing_unavailable"
 
@@ -560,10 +560,14 @@ def test_unverified_resume_cwd_surfaces_typed_code_and_projects_legacy_error_row
     persisted = store.messages(sid)[-1]
     assert persisted["role"] == "error" and persisted["error_code"] == "oar_resume_cwd_unverified"
 
-    # Pre-existing legacy fail-closed error rows without error_code are typed on read.
+    assert store.load_turn(sid, accepted["turn_id"])["error_code"] == "resume_failed"
+    assert store.load_session(sid)["last_error_code"] == "resume_failed"
+
+    # Old messages used the same sentence for all three cases. History must
+    # never synthesize a mismatch or disallow a retry based on that prose.
     legacy = store.append_message(
         sid, role="error", text=session_open.OAR_RESUME_CWD_FAIL_CLOSED_MESSAGE, turn_id="legacy-turn-1",
     )
     assert "error_code" not in legacy
     projected = project_native_turn_feedback([legacy], sid, store=store)
-    assert projected[0]["error_code"] == "oar_resume_cwd_mismatch"
+    assert projected == [legacy]

@@ -132,7 +132,7 @@ def _oar_resume_cwd_failure(error: BaseException) -> tuple[bool, str | None]:
     if host is None or host.code not in RESUME_CWD_ERROR_CODES:
         return False, None
     reason = host.resume_cwd_reason
-    if host.code == "oar_resume_cwd_unverified":
+    if host.code == "oar_resume_cwd_unverified" and reason != "cwd_unreported":
         return True, "listing_unavailable"
     if host.code == "oar_resume_cwd_unlisted" and reason is None:
         return True, OAR_EMPTY_RESUME_RECOVERABLE_REASON
@@ -195,8 +195,8 @@ def _can_recover_empty_oar_resume(
                 return False
             last = history[-1]
             handoff_at = parse_timestamp(last.get("handoff_at"))
-            if (not saved.get("managed_agent_id") or not last.get("agent_id")
-                    or last["agent_id"] == selected_agent or handoff_at is None):
+            # In-place handoff changes the thread without changing executors.
+            if not saved.get("managed_agent_id") or not last.get("agent_id") or handoff_at is None:
                 return False
         return has_prior_upstream_activity(
             controller.store, str(session["session_id"]), excluded_turn_id=accepted_turn_id, handoff_at=handoff_at,
@@ -1698,28 +1698,21 @@ class ChatSessionLifecycleMixin:
             preserve_error = error_code == "model_auth_unavailable" or (
                 (settings_changed or refresh_oar_model) and error_code == "unsupported_configuration"
             )
-            is_resume_cwd, resume_cwd_reason = _oar_resume_cwd_failure(exc)
-            host = _oar_host_failure(exc)
-            cwd_error_code = (
-                resume_cwd_error_code(host.code, resume_cwd_reason)
-                if is_resume_cwd and host is not None
-                else None
-            )
-            recorded_error_code = (
-                error_code if preserve_error else (cwd_error_code or "resume_failed")
-            )
             if not history_restore.invalidated:
                 with commit():
                     self.store.update_session(
                         session_id,
                         status="busy" if accepted_turn_id is not None else "ready" if settings_changed else "resume_failed",
-                        active_turn_id=accepted_turn_id, last_error_code=recorded_error_code)
+                        active_turn_id=accepted_turn_id, last_error_code=error_code if preserve_error else "resume_failed")
             if preserve_error:
                 raise
+            is_resume_cwd, resume_cwd_reason = _oar_resume_cwd_failure(exc)
+            host = _oar_host_failure(exc)
             if host is not None and host.code == "oar_model_confirmation_failed":
                 message = "The executor could not confirm the requested model or reasoning effort. No prompt was sent."
                 gate = {"kind": "host_tool_gate", "summary": message, "next_action": "Retry this conversation."}
-            elif is_resume_cwd:
+            elif is_resume_cwd and host is not None:
+                cwd_error_code = resume_cwd_error_code(host.code, resume_cwd_reason)
                 unverified = cwd_error_code == "oar_resume_cwd_unverified"
                 message = OAR_RESUME_CWD_UNVERIFIED_MESSAGE if unverified else OAR_RESUME_CWD_FAIL_CLOSED_MESSAGE
                 gate = {
@@ -1734,7 +1727,7 @@ class ChatSessionLifecycleMixin:
             else:
                 message = "The previous Agent conversation could not be restored."
                 gate = exc.gate if isinstance(exc, CodexChatAgentError) else None
-            raise CodexChatAgentError(message, error_code=cwd_error_code or "resume_failed", gate=gate) from exc
+            raise CodexChatAgentError(message, error_code="resume_failed", gate=gate) from exc
         try:
             if history_restore.checked:
                 history_restore.check()

@@ -48,7 +48,6 @@ import {
   type ManagerActiveTurn,
   type ManagerMessage,
   type ManagerTurn,
-  type OarResumeCwdErrorCode,
   type ChatImage,
 } from '../loopx/manager';
 import { getLoopxHostId } from '../loopx/host-url';
@@ -1487,17 +1486,15 @@ function AgentConversations({
       (latest, item) => item.role === 'agent' ? item : latest, undefined) : undefined;
     return Boolean(message.turnId && laterAnswer?.turnId && message.turnId !== laterAnswer.turnId);
   };
-  const latestErrorAction = latestError && !isPriorError(latestError)
-    ? resolveLatestErrorRetryAction(history, latestError)
-    : null;
-  const latestResumeCwdCode: OarResumeCwdErrorCode | null = latestError && !isPriorError(latestError)
-    && isOarResumeCwdErrorCode(latestError.errorCode)
-    ? latestError.errorCode
-    : null;
-  const latestResumeCwdBlocksRetry = latestResumeCwdCode === 'oar_resume_cwd_mismatch'
-    || latestResumeCwdCode === 'oar_resume_cwd_unlisted';
   const retryTarget = observed && observed.sessionId === selected?.sessionId ? observed : selected;
-  const latestErrorRetry = !canManage || activeTurn || controlBusy || !latestErrorAction || latestResumeCwdBlocksRetry
+  const currentError = latestError && !isPriorError(latestError) ? latestError : null;
+  const latestErrorAction = currentError ? resolveLatestErrorRetryAction(history, currentError) : null;
+  // A handoff preserves the transcript but clears the session failure. Older
+  // hosts may omit last_error_code, which does not establish recovery.
+  const recovered = retryTarget?.status === 'ready' && retryTarget.lastErrorCode === null;
+  const cwdFailure = !recovered && isOarResumeCwdErrorCode(currentError?.errorCode) ? currentError.errorCode : null;
+  const needsHandoff = cwdFailure === 'oar_resume_cwd_mismatch' || cwdFailure === 'oar_resume_cwd_unlisted';
+  const latestErrorRetry = !canManage || activeTurn || controlBusy || !latestErrorAction || needsHandoff
     ? undefined
     : latestErrorAction.kind === 'instruct'
       ? canSendManagedInstruction(retryTarget)
@@ -1596,44 +1593,25 @@ function AgentConversations({
       setControl(undefined);
     },
   });
-  const latestResumeCwdControls: TurnErrorControls | undefined = !latestResumeCwdCode
-    ? latestErrorRetry
-    : (() => {
-        const base: TurnErrorControls = latestResumeCwdCode === 'oar_resume_cwd_unverified' && latestErrorRetry
-          ? { ...latestErrorRetry }
-          : {};
-        if (!canManage || activeTurn) return Object.keys(base).length ? base : undefined;
-        if (executorHandoff.failed) {
-          return {
-            ...base,
-            handoff: {
-              label: t('loopx.switch.retry'),
-              onClick: executorHandoff.retry,
-              disabled: controlBusy || refreshError,
-              reload: true,
-            },
-          };
-        }
-        if (executorHandoff.permissionChanged) {
-          return { ...base, hint: t('loopx.switch.permissionChanged') };
-        }
-        if (executorHandoff.eligible && executorHandoff.destinations.length > 0) {
-          // Prefer opening the confirmation dialog on an in-place refresh of the
-          // same executor when available, never switching executors silently.
-          const preferred = executorHandoff.destinations.find(option => option.inPlace && option.available)
-            ?? executorHandoff.destinations.find(option => option.available);
-          return {
-            ...base,
-            handoff: {
-              label: t('actions.handoffContinue'),
-              onClick: () => executorHandoff.openReview(preferred?.id),
-              disabled: controlBusy || refreshError || !executorHandoff.available,
-            },
-            ...(executorHandoff.unavailableReason ? { hint: executorHandoff.unavailableReason } : {}),
-          };
-        }
-        return Object.keys(base).length ? base : undefined;
-      })();
+  const errorControls: TurnErrorControls = { ...latestErrorRetry };
+  if (canManage && !activeTurn && currentError && (cwdFailure || retryTarget?.status === 'resume_failed'
+      || retryTarget?.lastErrorCode === 'resume_failed')) {
+    if (executorHandoff.failed) {
+      errorControls.handoff = {
+        label: t('loopx.switch.retry'), onClick: executorHandoff.retry,
+        disabled: controlBusy || refreshError, reload: true,
+      };
+    } else if (executorHandoff.permissionChanged) {
+      errorControls.hint = t('loopx.switch.permissionChanged');
+    } else if (executorHandoff.eligible && executorHandoff.destinations.length) {
+      const preferred = executorHandoff.destinations.find(option => option.inPlace && option.available);
+      errorControls.handoff = {
+        label: t('actions.handoffContinue'), onClick: () => executorHandoff.openReview(preferred?.id),
+        disabled: controlBusy || refreshError || !executorHandoff.available,
+      };
+      if (executorHandoff.unavailableReason) errorControls.hint = executorHandoff.unavailableReason;
+    }
+  }
   const permissionBadge = selected && view.kind === 'history'
     && observed?.sessionId === selected.sessionId && observed.unrestricted ? (
       <span role="status" className="original-permission-badge" data-managed-permission="true"
@@ -1985,7 +1963,7 @@ function AgentConversations({
           </>
         )) : message.role === 'error'
           ? turnError(message, isPriorError(message),
-            message === latestError && !isPriorError(message) ? latestResumeCwdControls : undefined)
+            message === currentError ? errorControls : undefined)
           : isHandoffPrep && handoff?.phase === 'completed'
             ? <EntityMarkdown className="markdown original-answer" text={assistantText} />
           : message.waitReason ? <TurnPause reason={message.waitReason} />
