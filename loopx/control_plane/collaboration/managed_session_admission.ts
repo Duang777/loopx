@@ -445,9 +445,15 @@ function retryBeforeStart(session: JsonObject, request: JsonObject, basis: JsonO
   const refused = isManagedPreHostRefusalCode(result?.error_code);
   if (!sameRequest && moved && !refused) return false;
   if (prior.status === "failed") {
-    return codex && prior.error_code === "model_auth_unavailable" && prior.started_at === null && prior.first_event_at === null
-      && prior.response === null && prior.upstream_turn_id === null && basis.journal === "absent"
-      && !operation.endsWith(".admission-retry");
+    if (prior.first_event_at !== null || prior.response !== null || prior.upstream_turn_id !== null
+        || basis.journal !== "absent" || operation.endsWith(".admission-retry")) return false;
+    // Chat starts its worker before opening native context. Only the intact
+    // queued → failed trace qualifies before_start. Never infer it from error text.
+    if (prior.error_code === "runtime_error") {
+      return automatic && sameRequest && typeof prior.started_at === "string"
+        && parseManagedAttemptSlot(operation, {review: false, choices: request.advancement_choices !== undefined})?.is_primary === true;
+    }
+    return codex && prior.error_code === "model_auth_unavailable" && prior.started_at === null;
   }
   if (!result || !effects || !isManagedRepeatableFailure(prior, result)) return false;
   if (result.error_code === "stale_goal_authority") {
