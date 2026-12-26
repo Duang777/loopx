@@ -58,7 +58,7 @@ def _source(steward, tmp_path, monkeypatch, provider, *, delivery=True):
 @pytest.mark.parametrize("provider", ["file", "sqlite"])
 def test_idle_peer_handoff_does_not_prepare_delivery(steward, tmp_path, monkeypatch, provider):
     store, runtime, *_ = steward
-    sid, client, post, service, _ = _source(steward, tmp_path, monkeypatch, provider, delivery=False)
+    sid, client, post, service, todo = _source(steward, tmp_path, monkeypatch, provider, delivery=False)
     before = store.load_session(sid)
     history = store.messages(sid)
     assert not before.get("managed_worktree")
@@ -87,6 +87,40 @@ def test_idle_peer_handoff_does_not_prepare_delivery(steward, tmp_path, monkeypa
     assert (checkout / "managed-source.txt").read_text() == "ready"
     assert prepared["upstream_thread_id"] == saved["upstream_thread_id"]
     assert not client.prompts and store.messages(sid) == history
+
+    # The provider pins resume to the original directory. Exercise first
+    # dispatch, including a cold adapter, not just checkout preparation.
+    from loopx.hosts.oar_client import OarHostError
+
+    if provider == "sqlite":
+        runtime.adapters.pop(sid).close_session()
+    original_open = client.open_session
+    attempts = []
+
+    def directory_bound(params, **kwargs):
+        assert params["cwd"] == str(checkout)
+        attempts.append(params.get("resume"))
+        if params.get("resume"):
+            raise OarHostError("oar_resume_cwd_mismatch", "different directory", reason="other_cwd",
+                               saved_cwd=saved["managed_workspace_path"], requested_cwd=params["cwd"])
+        return original_open(params, **kwargs)
+
+    monkeypatch.setattr(client, "open_session", directory_bound)
+    client.responses[:] = [json.dumps({"todo_id": todo}), json.dumps({
+        "result_kind": "wait", "classification": "observation",
+        "summary": "Checked the source.", "next_action": "Validate the source.",
+    })]
+    accepted, created = service.submit(sid, agent_id=agent, operation_id="first-after-handoff")
+    assert created
+    result = finish(runtime, accepted)
+    assert result["status"] == "completed" and result["response"]["native_loopx"]["effects"]["host_invoked"]
+    resumed = store.load_session(sid)
+    assert attempts == [saved["upstream_thread_id"], None]
+    assert resumed["managed_agent_id"] == agent and resumed["upstream_context_history"] == saved["upstream_context_history"]
+    assert resumed["upstream_thread_id"] != saved["upstream_thread_id"]
+    assert len(client.prompts) == 2  # one selection, one execution
+    replay, created = service.submit(sid, agent_id=agent, operation_id="first-after-handoff")
+    assert not created and replay["turn_id"] == accepted["turn_id"] and len(client.prompts) == 2
 
 
 @pytest.mark.parametrize("provider", ["file", "sqlite"])
@@ -267,7 +301,9 @@ def test_reconnect_only_the_unchanged_handoff_without_replaying_work(steward, tm
     assert not client.live_sessions and sid not in runtime.adapters
     assert post(**retry)[0] == 409
     assert len(client.opens) == 5 and not client.prompts
-    assert store.queued_turns(sid)[0]["message"] == "Wait for me."
+    queued, = store.queued_turns(sid)
+    assert queued["message"] == "Wait for me." and store.messages(sid) == transcript
+    assert store.claim_next_queued_turn(sid)["turn_id"] == queued["turn_id"]
     *earlier, pending = store.messages(sid)
     assert earlier == transcript and pending["text"] == "Wait for me."
     assert store.load_session(sid)["upstream_thread_id"] == moved["upstream_thread_id"]
@@ -1118,6 +1154,10 @@ def test_machine_loop_default_is_confirmed_and_snapshotted_only_for_new_codex_me
     ("not_listed", "current-output"),
     ("not_listed", "completed"),
     ("other_cwd", "empty"),
+    ("other_cwd", "wrong-target"),
+    ("other_cwd", "wrong-source"),
+    ("other_cwd", "completed"),
+    ("other_cwd", "current-output"),
     (None, "completed"),
     ("cwd_unreported", "empty"),
     ("listing_unavailable", "empty"),
@@ -1157,8 +1197,14 @@ def test_handoff_resume_replaces_only_the_unprompted_current_thread(
     def refuse_resume(params, **kwargs):
         attempts.append(params.get("resume"))
         if params.get("resume"):
+            paths = {}
+            if reason == "other_cwd" and activity != "empty":
+                paths = {
+                    "saved_cwd": str(tmp_path) if activity == "wrong-source" else moved["managed_workspace_path"],
+                    "requested_cwd": str(tmp_path) if activity == "wrong-target" else params["cwd"],
+                }
             raise OarHostError("oar_resume_cwd_mismatch", "resume refused",
-                               failure_kind="session_missing", reason=reason)
+                               failure_kind="session_missing", reason=reason, **paths)
         return original_open(params, **kwargs)
 
     monkeypatch.setattr(client, "open_session", refuse_resume)

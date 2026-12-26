@@ -99,7 +99,7 @@ function resumeCwdPath(record: Record<string, unknown>, camel: string, snake: st
   if (!values.length) return undefined;
   const [first] = values;
   return typeof first === "string" && first.trim().length > 0 && values.every(value => value === first)
-    ? first.trim()
+    ? first
     : undefined;
 }
 
@@ -160,7 +160,10 @@ export function mapOarTurnOutcomeToLoopxFailure(
  * messages to distinguish missing sessions, occupied sessions, cwd mismatch, or
  * unsupported options.
  */
-export function normalizeOarError(error: unknown): EffectRuntimeRequestError {
+export function normalizeOarError(
+  error: unknown,
+  opening?: { readonly resume?: string; readonly cwd: string; readonly fork?: unknown },
+): EffectRuntimeRequestError {
   if (error instanceof EffectRuntimeRequestError) {
     return error;
   }
@@ -194,13 +197,20 @@ export function normalizeOarError(error: unknown): EffectRuntimeRequestError {
     // In @botiverse/oar >= 0.145 ResumeCwdError intentionally retains the
     // UnsupportedOptionError name. Its cwd option plus typed reason is the
     // stable discriminator; never classify a generic cwd option error here.
+    // Only the native error for this exact open can authorize empty-thread recovery.
+    if (opening && (!(error instanceof ResumeCwdError) || !opening.resume || opening.fork ||
+        error.sessionId !== opening.resume || error.requestedCwd !== opening.cwd)) {
+      return new EffectRuntimeRequestError(
+        "Could not match directory evidence to this resume", "oar_resume_cwd_unverified", undefined, "listing_unavailable",
+      );
+    }
     const reason = resumeReason ?? "other_cwd";
     const code = reason === "not_listed"
       ? "oar_resume_cwd_unlisted"
       : reason === "listing_unavailable" || reason === "cwd_unreported"
         ? "oar_resume_cwd_unverified"
         : "oar_resume_cwd_mismatch";
-    const savedCwd = reason === "other_cwd" ? resumeCwdPath(record, "savedCwd", "saved_cwd") : undefined;
+    const savedCwd = resumeReason === "other_cwd" ? resumeCwdPath(record, "savedCwd", "saved_cwd") : undefined;
     const requestedCwd = resumeCwdPath(record, "requestedCwd", "requested_cwd");
     return new EffectRuntimeRequestError(
       err.message || "OAR could not confirm the saved resume directory",

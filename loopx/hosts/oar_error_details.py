@@ -38,7 +38,7 @@ def _structured_path(error: Mapping[str, Any], snake: str, camel: str) -> str | 
         return None
     first = values[0]
     if isinstance(first, str) and first.strip() and all(v == first for v in values):
-        return first.strip()
+        return first
     return None
 
 
