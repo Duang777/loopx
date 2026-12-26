@@ -1428,17 +1428,71 @@ export function applyManagerEvent(turn: ManagerTurn, event: ManagerEvent): Manag
       const label = typeof payload.label === 'string' ? payload.label : '';
 
       // The core announces each step at least twice (started, completed); consecutive repeats are one step.
-      const steps = !label ? turn.steps : turn.steps.length && turn.steps[turn.steps.length - 1] === label ? turn.steps : [...turn.steps, label].slice(-80);
+      const nextSteps = !label ? turn.steps : turn.steps.length && turn.steps[turn.steps.length - 1] === label ? turn.steps : [...turn.steps, label].slice(-80);
       // A distinct action separates a visible progress note from the next
       // answer. A status update or a chunk of tool output does not.
-      if (!payload.step) return { ...turn, steps };
-      const actions = new Map(turn.workSteps?.map(step => [step.id, step]));
+      if (!payload.step) return { ...turn, steps: nextSteps };
       const workWindow = new WorkStepWindow(LIVE_WORK_LIMIT, turn.workWindow);
+      const priorSegments = turn.priorSegments;
+      if (!priorSegments?.length) {
+        const actions = new Map(turn.workSteps?.map(step => [step.id, step]));
+        const inserted = recordManagerWorkStep(actions, payload.step, turn.answer, workWindow);
+        return {
+          ...turn, steps: nextSteps, workSteps: [...actions.values()], workWindow,
+          answer: inserted ? '' : turn.answer,
+          ...(workWindow.partial ? { earlierSteps: true } : {}),
+        };
+      }
+      // Share one retention window across all segments so updates to a step that started
+      // before a steer stay in its original segment without clearing the post-steer answer.
+      const owner = new Map<string, number>();
+      const actions = new Map<string, ManagerWorkStep>();
+      priorSegments.forEach((segment, index) => {
+        for (const step of segment.workSteps) {
+          owner.set(step.id, index);
+          actions.set(step.id, step);
+        }
+      });
+      const prevActive = turn.workSteps ?? [];
+      for (const step of prevActive) {
+        owner.set(step.id, -1);
+        actions.set(step.id, step);
+      }
+      const rawStepId = typeof (payload.step as Record<string, unknown>).id === 'string'
+        ? (payload.step as Record<string, unknown>).id as string
+        : '';
+      const existingBucket = rawStepId ? owner.get(rawStepId) : undefined;
       const inserted = recordManagerWorkStep(actions, payload.step, turn.answer, workWindow);
+      const nextBuckets: ManagerWorkStep[][] = priorSegments.map(() => []);
+      const nextActive: ManagerWorkStep[] = [];
+      for (const step of actions.values()) {
+        const bucket = owner.get(step.id) ?? -1;
+        if (bucket >= 0 && bucket < nextBuckets.length) nextBuckets[bucket]!.push(step);
+        else nextActive.push(step);
+      }
+      const nextPriorSegments = priorSegments.map((segment, index) => {
+        const nextWorkSteps = nextBuckets[index]!;
+        const evicted = workWindow.partial && nextWorkSteps.length < segment.workSteps.length;
+        const unchanged = nextWorkSteps.length === segment.workSteps.length
+          && nextWorkSteps.every((step, i) => step === segment.workSteps[i]);
+        if (unchanged && (!evicted || segment.earlierSteps)) return segment;
+        return {
+          ...segment,
+          workSteps: nextWorkSteps,
+          ...(evicted || segment.earlierSteps ? { earlierSteps: true } : {}),
+        };
+      });
+      const addedActive = existingBucket === undefined && rawStepId !== '' && actions.has(rawStepId);
+      const activeEvicted = workWindow.partial && (nextActive.length < prevActive.length || (inserted && !addedActive));
+      const steps = existingBucket !== undefined && existingBucket >= 0 ? turn.steps : nextSteps;
       return {
-        ...turn, steps, workSteps: [...actions.values()], workWindow,
+        ...turn,
+        priorSegments: nextPriorSegments,
+        steps,
+        workSteps: nextActive,
+        workWindow,
         answer: inserted ? '' : turn.answer,
-        ...(workWindow.partial ? { earlierSteps: true } : {}),
+        ...(activeEvicted || turn.earlierSteps ? { earlierSteps: true } : {}),
       };
     }
     case 'turn.steered': {
@@ -1460,7 +1514,7 @@ export function applyManagerEvent(turn: ManagerTurn, event: ManagerEvent): Manag
         || (!clientIngressId && !messageId && !queuedTurnId && eventId && seg.steer.eventId === eventId),
       ));
       if (alreadyClaimed) return turn;
-      const steeredAt = event.createdAt || new Date().toISOString();
+      const steeredAt = event.createdAt || undefined;
       const steer: ManagerTurnSteerMarker = {
         id,
         ...(eventId ? { eventId } : {}),
@@ -1468,7 +1522,7 @@ export function applyManagerEvent(turn: ManagerTurn, event: ManagerEvent): Manag
         ...(messageId ? { messageId } : {}),
         ...(queuedTurnId ? { queuedTurnId } : {}),
         ...(message ? { message } : {}),
-        createdAt: steeredAt,
+        ...(steeredAt ? { createdAt: steeredAt } : {}),
       };
       const segment: ManagerTurnSegment = {
         steps: turn.steps,
@@ -1476,7 +1530,7 @@ export function applyManagerEvent(turn: ManagerTurn, event: ManagerEvent): Manag
         ...(turn.earlierSteps ? { earlierSteps: true } : {}),
         answer: turn.answer,
         ...(turn.segmentStartedAt ?? turn.startedAt ? { startedAt: turn.segmentStartedAt ?? turn.startedAt } : {}),
-        endedAt: steeredAt,
+        ...(steeredAt ? { endedAt: steeredAt } : {}),
         steer,
       };
       return {
@@ -1484,7 +1538,6 @@ export function applyManagerEvent(turn: ManagerTurn, event: ManagerEvent): Manag
         priorSegments: [...(turn.priorSegments ?? []), segment],
         steps: [],
         workSteps: [],
-        workWindow: undefined,
         earlierSteps: false,
         answer: '',
         segmentStartedAt: steeredAt,
@@ -1598,6 +1651,11 @@ export async function readManagerWork(token: string | undefined, sessionId: stri
     onEvent(event) {
       if (signal.aborted) return;
       if (event.kind === 'turn.started') startedAt ??= event.createdAt;
+      if (event.kind === 'turn.steered') {
+        // Pre-steer prose belongs before the steered user message, never to a post-steer step.
+        pending = '';
+        return;
+      }
       if (event.kind === 'answer.delta' && typeof event.payload.text === 'string') {
         const remaining = WORK_NOTE_LIMIT + 1 - pending.length;
         if (remaining > 0) pending += event.payload.text.slice(0, remaining);
