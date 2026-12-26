@@ -18,6 +18,15 @@ class ChatTurnCompletionMixin:
         ).get("turn")
         return as_dict(raw) if isinstance(raw, dict) else None
 
+    def history_turns(self, session_id: str, messages: list[dict], active_turn_id: str | None) -> list[dict]:
+        ids = [row["turn_id"] for row in messages if row.get("role") == "user"
+               and row.get("origin") == "native_loopx" and row.get("session_id", session_id) == session_id
+               and row.get("turn_id") and row["turn_id"] != active_turn_id]
+        if not ids:
+            return []
+        result = chat_store_transact(self.root.parent, "turn.history", {"session_id": session_id, "turn_ids": ids})
+        return result["turns"]
+
     def previous_reply_turn(self, session_id: str, *, before_turn_id: str | None = None) -> dict[str, Any] | None:
         turns = chat_store_transact(
             self.root.parent, "turn.previous_replies",
