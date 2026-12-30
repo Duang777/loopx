@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BLOCKED_WAIT_REQUEST_SCHEMA, prepareBlockedWait, projectReceiptBoundWait, RECEIPT_BOUND_WAIT_REQUEST_SCHEMA } from "../../loopx/control_plane/quota/blocked_wait.ts";
-import { isBoundedBlockedRetry } from "../../loopx/control_plane/quota/settlement_phase.ts";
+import { isBoundedBlockedRetry, qualifySettlementHistory } from "../../loopx/control_plane/quota/settlement_phase.ts";
 import { evaluateTodoResumeConditions, TODO_RESUME_EVALUATION_REQUEST_SCHEMA_VERSION } from "../../loopx/control_plane/todos/resume_condition.ts";
 
 function fixture(kind = "monitor_changed") {
@@ -89,6 +89,46 @@ test("a blocked prerequisite keeps an exact no-spend wait without clearing its b
   assert.deepEqual(request, before);
 });
 
+
+test("blocked retry bounds use the same microsecond clock at preparation and readback", () => {
+  const todo_id = "todo_waiting";
+  const observed_at = "2026-01-01T08:00:00.123456+08:00";
+  for (const [due_at, valid] of [
+    ["2026-01-01T00:01:00.123455Z", false],
+    ["2026-01-01T00:01:00.123456Z", true],
+    ["2026-01-01T00:30:00.123456Z", true],
+    ["2026-01-01T00:30:00.123457Z", false],
+  ] as const) {
+    const resume_when = `resume_at:${due_at}`;
+    const todo = {todo_id, role: "agent", status: "deferred", task_class: "advancement_task",
+      resume_when, resume_ready: false, resume_condition: {kind: "resume_at", resume_when, satisfied: false}};
+    const prepare = () => prepareBlockedWait({
+      schema_version: BLOCKED_WAIT_REQUEST_SCHEMA, todo_id, observed_at, todos: [todo],
+    });
+    const receipt = {schema_version: "quota_blocked_retry_v0", source: "todo",
+      todo_id, observed_at, due_at, resume_when};
+    assert.equal(isBoundedBlockedRetry(receipt, todo_id), valid, due_at);
+    if (valid) assert.deepEqual(prepare(), receipt);
+    else assert.throws(prepare, /1–30 minutes/);
+  }
+});
+
+test("an implicit five-minute retry stays active until the exact deadline", () => {
+  const todo_id = "todo_waiting";
+  const prepare = (observed_at: string) => prepareBlockedWait({
+    schema_version: BLOCKED_WAIT_REQUEST_SCHEMA, todo_id, observed_at, allow_turn_settlement_retry: true,
+    todos: [{todo_id, role: "agent", status: "open", task_class: "advancement_task"}],
+  });
+  assert.throws(() => prepare("9999-12-31T23:59:59Z"), /outside the supported Todo clock range/);
+  assert.equal(prepare("1969-12-31T23:54:59.999999Z").due_at, "1969-12-31T23:59:59.999999Z");
+  const blocked_retry = prepare("1969-12-31T23:59:59.999456Z");
+  assert.equal(blocked_retry.due_at, "1970-01-01T00:04:59.999456Z");
+  assert.equal(isBoundedBlockedRetry(blocked_retry, todo_id), true);
+  const runs = [{todo_id, turn_instance_id: "turn-a", delivery_outcome: "outcome_gap",
+    progress_observation: {result_class: "blocked"}, blocked_retry}];
+  assert.deepEqual(qualifySettlementHistory(runs, "1970-01-01T00:04:59.999455Z").active_retry_indexes, [0]);
+  assert.deepEqual(qualifySettlementHistory(runs, "1970-01-01T00:04:59.999456Z").active_retry_indexes, []);
+});
 
 test("corrupt calendars and offset-less clocks are not bounded retries", () => {
   const retry = (observed: string, due: string) => ({

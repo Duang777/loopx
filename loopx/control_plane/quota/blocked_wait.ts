@@ -6,6 +6,8 @@ import {nativeChildReportAdmission} from "../capabilities/native_child_admission
 import {heartbeatReceiptBinding, heartbeatReceiptDetails, heartbeatReceiptFactFromEvent} from "./heartbeat_receipt_identity.ts";
 import {
   evaluateTodoResumeConditions,
+  formatResumeTimestamp,
+  parsedResumeAt,
   normalizeTodoResumeWhen,
   resumeConditionHasRegisteredPendingTarget,
   TODO_RESUME_EVALUATION_REQUEST_SCHEMA_VERSION,
@@ -62,7 +64,7 @@ export function isCausalBlockedWait(value: unknown, todoId: string | null): bool
   if (!wait || wait.schema_version !== CAUSAL_WAIT_SCHEMA || wait.source !== "todo" ||
       !todoId || wait.todo_id !== todoId || waiting?.todo_id !== todoId ||
       !target || wait.resume_when !== waiting.resume_when ||
-      blockedResumeInstant(wait.observed_at) === null) return false;
+      blockedResumeMicros(wait.observed_at) === null) return false;
   try {
     return causalCondition(waiting, target) !== null;
   } catch {
@@ -70,21 +72,15 @@ export function isCausalBlockedWait(value: unknown, todoId: string | null): bool
   }
 }
 
-/** The same timezone-aware resume clock the writer freezes. Date.parse alone
- * rolls impossible calendars and treats a missing offset as local time. */
-export function blockedResumeInstant(value: unknown): number | null {
-  if (typeof value !== "string") return null;
-  try {
-    const resume = normalizeTodoResumeWhen({
-      schema_version: TODO_RESUME_NORMALIZE_REQUEST_SCHEMA_VERSION,
-      resume_when: `resume_at:${value}`,
-    });
-    if (!resume) return null;
-    const instant = Date.parse(resume.slice("resume_at:".length));
-    return Number.isFinite(instant) ? instant : null;
-  } catch {
-    return null;
-  }
+/** Use the strict Todo clock here; historical retry selection also accepts legacy ISO forms. */
+export function blockedResumeMicros(value: unknown): bigint | null {
+  return typeof value === "string" ? parsedResumeAt(`resume_at:${value}`)?.microseconds ?? null : null;
+}
+
+const MINUTE_MICROS = 60_000_000n;
+
+export function retryDelayIsBounded(delayMicros: bigint): boolean {
+  return delayMicros >= MINUTE_MICROS && delayMicros <= 30n * MINUTE_MICROS;
 }
 
 function retainedTodo(todo: JsonObject): JsonObject {
@@ -132,7 +128,7 @@ export function isMonitorUnavailableWait(value: unknown, todoId: string | null):
     monitor.role === "agent" && monitor.task_class === "continuous_monitor" &&
     monitor.status === "open" &&
     (monitor.archive_state == null || monitor.archive_state === "active") &&
-    blockedResumeInstant(wait.observed_at) !== null;
+    blockedResumeMicros(wait.observed_at) !== null;
 }
 
 /** Freeze an existing blocked advancement lifecycle, never a retry schedule.
@@ -145,7 +141,7 @@ export function isBlockedLifecycleWait(value: unknown, todoId: string | null): b
     todo.role === "agent" && todo.task_class === "advancement_task" &&
     todo.status === "blocked" && (todo.done === undefined || todo.done === false) &&
     (todo.archive_state == null || todo.archive_state === "active") &&
-    wait.resume_when == null && wait.due_at == null && blockedResumeInstant(wait.observed_at) !== null;
+    wait.resume_when == null && wait.due_at == null && blockedResumeMicros(wait.observed_at) !== null;
 }
 
 /** Preflight belongs to the same TS settlement owner as durable readback.
@@ -161,7 +157,7 @@ export function prepareBlockedWait(value: unknown): JsonObject {
   if (matches.length !== 1 || !todo || !["open", "deferred", "blocked"].includes(String(todo.status))) {
     reject("requires the same unfinished Todo");
   }
-  const observed = blockedResumeInstant(request.observed_at);
+  const observed = blockedResumeMicros(request.observed_at);
   if (observed === null) reject("has an invalid timestamp");
   if (todo.status === "blocked") {
     const wait = {schema_version: BLOCKED_LIFECYCLE_SCHEMA, source: "todo",
@@ -221,7 +217,8 @@ export function prepareBlockedWait(value: unknown): JsonObject {
     reject("cannot qualify a PR merge wait from Todo facts alone; use a registered monitor_changed or todo_done dependency with current readback, then retry this same Turn. A PR number is not pending-dependency evidence");
   }
   if (!resume && request.allow_turn_settlement_retry === true && todo.status === "open") {
-    const due = new Date(observed + 300_000).toISOString().replace(".000Z", "Z");
+    const due = formatResumeTimestamp(observed + 5n * MINUTE_MICROS);
+    if (due === null) reject("retry deadline is outside the supported Todo clock range");
     return { schema_version: "quota_blocked_retry_v0", source: "turn_settlement",
       todo_id: request.todo_id, resume_when: `resume_at:${due}`,
       observed_at: request.observed_at, due_at: due };
@@ -232,10 +229,9 @@ export function prepareBlockedWait(value: unknown): JsonObject {
     reject("requires the same unfinished Todo to have a pending resume_when=resume_at:<timezone-aware-time> wait or registered causal wait; schedule it with todo update, read it back, then retry this Turn");
   }
   const dueAt = resume.slice("resume_at:".length);
-  const due = blockedResumeInstant(dueAt);
+  const due = blockedResumeMicros(dueAt);
   if (due === null) reject("has an invalid timestamp");
-  const delay = (due - observed) / 1000;
-  if (delay < 60 || delay > 1800) reject("retry wait must be due in 1–30 minutes; update the Todo resume_at and retry this same Turn");
+  if (!retryDelayIsBounded(due - observed)) reject("retry wait must be due in 1–30 minutes; update the Todo resume_at and retry this same Turn");
   return { schema_version: "quota_blocked_retry_v0", source: "todo", todo_id: request.todo_id,
     resume_when: resume, observed_at: request.observed_at, due_at: dueAt };
 }

@@ -2,7 +2,9 @@ import { settlementIdentity, type SettlementIdentity } from "../effect_program.t
 import { jsonObject } from "../runtime_decode.ts";
 import { parseTodoTimestampMicros } from "../runtime_timestamp.ts";
 import { isCanonicalTodoId } from "../todos/identity.ts";
-import { blockedResumeInstant, isBlockedLifecycleWait, isCausalBlockedWait, isMonitorUnavailableWait } from "./blocked_wait.ts";
+import {
+  blockedResumeMicros, isBlockedLifecycleWait, isCausalBlockedWait, isMonitorUnavailableWait, retryDelayIsBounded,
+} from "./blocked_wait.ts";
 import {isExecutionLossCloseout} from "./execution_loss_closeout_record.ts";
 import {isSideEffectFreeTurnArchival} from "./side_effect_free_turn_archival_record.ts";
 import { isProgressDeliveryOutcome, isTurnScopedSettlementOutcome } from "../work_items/delivery_outcome.ts";
@@ -11,10 +13,6 @@ import { isProgressDeliveryOutcome, isTurnScopedSettlementOutcome } from "../wor
 export function needsCheckpointSupplement(value: unknown): boolean {
   const checkpoint = jsonObject(value);
   return checkpoint?.decision === "missing_required" && checkpoint.satisfied === false;
-}
-
-function retryDelayIsBounded(seconds: number): boolean {
-  return Number.isFinite(seconds) && seconds >= 60 && seconds <= 30 * 60;
 }
 
 /** Historical entry point for blocked no-spend qualification: an advancement
@@ -32,11 +30,10 @@ export function isBoundedBlockedRetry(value: unknown, todoId: string | null): bo
       typeof todoId !== "string" || retry.todo_id !== todoId ||
       typeof retry.observed_at !== "string" || typeof retry.due_at !== "string" ||
       retry.resume_when !== `resume_at:${retry.due_at}`) return false;
-  const observed = blockedResumeInstant(retry.observed_at);
-  const due = blockedResumeInstant(retry.due_at);
+  const observed = blockedResumeMicros(retry.observed_at);
+  const due = blockedResumeMicros(retry.due_at);
   if (observed === null || due === null) return false;
-  const delay = (due - observed) / 1000;
-  return retryDelayIsBounded(delay);
+  return retryDelayIsBounded(due - observed);
 }
 
 /** The replan owner has already qualified the blocker/path and its evidence.
@@ -137,7 +134,7 @@ export function qualifySettlementHistory(runs: unknown[], observedAt: string | n
     const observed = parseTodoTimestampMicros(retry.observed_at, true);
     const due = parseTodoTimestampMicros(retry.due_at, true);
     if (observed !== null && due !== null && due > now
-      && retryDelayIsBounded(Number(due - observed) / 1_000_000)) active.push(index);
+      && retryDelayIsBounded(due - observed)) active.push(index);
   });
   return {accepted_indexes: acceptedBlockedReplanHistoryIndexes(runs), active_retry_indexes: active};
 }

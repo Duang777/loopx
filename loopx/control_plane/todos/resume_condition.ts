@@ -76,9 +76,15 @@ interface ResumeTimestamp {
   microseconds: bigint;
 }
 
-function normalizedTimestamp(milliseconds: number, remainderMicros: number): string {
-  const iso = new Date(milliseconds).toISOString();
-  if (remainderMicros === 0) return iso.replace(".000Z", "Z");
+export function formatResumeTimestamp(micros: bigint): string | null {
+  // Floor before splitting so the sub-millisecond remainder is positive before 1970.
+  const milliseconds = micros < 0n ? (micros - 999n) / 1000n : micros / 1000n;
+  const remainderMicros = micros - milliseconds * 1000n;
+  const date = new Date(Number(milliseconds));
+  const year = date.getUTCFullYear();
+  if (!(year >= 1000 && year <= 9999)) return null;
+  const iso = date.toISOString();
+  if (remainderMicros === 0n) return iso.replace(".000Z", "Z");
   return iso.replace(/Z$/, `${String(remainderMicros).padStart(3, "0").replace(/0+$/, "")}Z`);
 }
 
@@ -107,15 +113,14 @@ function resumeTimestamp(value: unknown): ResumeTimestamp | null {
   if (offsetHour > 14 || offsetMinute > 59 || (offsetHour === 14 && offsetMinute !== 0)) return null;
   const milliseconds = Date.parse(value.trim());
   if (Number.isNaN(milliseconds)) return null;
-  const utcYear = new Date(milliseconds).getUTCFullYear();
-  if (utcYear < 1000 || utcYear > 9999) return null;
   // Date supplies the checked calendar/offset, but must not round a receipt's
   // microsecond deadline down and release work before its original clock.
-  return { iso: normalizedTimestamp(milliseconds, remainderMicros),
-    microseconds: BigInt(milliseconds) * 1000n + BigInt(remainderMicros) };
+  const microseconds = BigInt(milliseconds) * 1000n + BigInt(remainderMicros);
+  const iso = formatResumeTimestamp(microseconds);
+  return iso === null ? null : { iso, microseconds };
 }
 
-function parsedResumeAt(value: string): ResumeTimestamp | null {
+export function parsedResumeAt(value: string): ResumeTimestamp | null {
   if (!value.toLowerCase().startsWith("resume_at:")) return null;
   const timestamp = value.slice("resume_at:".length);
   return timestamp === timestamp.trimStart() ? resumeTimestamp(timestamp) : null;
