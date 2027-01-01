@@ -857,13 +857,19 @@ function witnessedTransition(params: JsonObject, stop: string, start: string): b
   if (params.source === params.target) return true;
   if (!Array.isArray(params.transitions)) return false;
   let ceiling = "";
+  let witnessed = false;
   for (const item of params.transitions) {
     const edge = object(item), at = edge.at;
-    if (typeof at !== "string" || at <= stop || (ceiling && at >= ceiling)) return false;
-    if (at <= start) return edge.source === params.source && edge.target === params.target;
+    if (typeof at !== "string" || !at || (ceiling && at >= ceiling)) return false;
+    if (at <= stop) break;
     ceiling = at;
+    if (at > start) continue;
+    // Exactly one recorded handoff may connect the two attempts. The last
+    // matching edge alone cannot distinguish a direct switch from a round trip.
+    if (witnessed || edge.source !== params.source || edge.target !== params.target) return false;
+    witnessed = true;
   }
-  return false;
+  return witnessed;
 }
 
 function changedExecutor(proof: JsonObject): boolean {

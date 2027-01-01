@@ -949,6 +949,11 @@ test("scheduled_followup backs off zero-write quota_exhausted replans and exclud
   for (const bad of [{error_code: "quota_exhausted"}, {settlement_result: {}}, {validation: {ok: false}},
     {turn_start_capability_hook_dispatch: dispatch}, {resume_turn_key: "wrong"}])
     assert.deepEqual(checkWait(rejectedProof, {...rejected, ...bad}), [held]);
+  // Do not exclude a candidate on the strength of the last handoff alone.
+  assert.deepEqual(checkWait({...switched, transitions: [
+    ...switched.transitions, {source: "new", target: "old", at: "01.5"},
+    {source: "old", target: "new", at: "01.2"},
+  ]}, gap), [{}]);
   const choiceRes = controllerRequest({
     operation: "scheduled_followup",
     decision: choiceDecision,
@@ -1031,6 +1036,12 @@ test("only independent same-task progress can supersede a verified unspent host 
     stop: "01", start: "02", end: "03", upper: "04", source: "a", target: "b", transitions: [edge], indexed: true, ...patch,
   }).value;
   assert.deepEqual(check({}), {eligible: true});
+  // A later switch must not hide a round trip since the original failure.
+  const back = {source: "b", target: "a", at: "01.5"};
+  assert.deepEqual(check({transitions: [edge, back, {...edge, at: "01.2"}]}), {eligible: false});
+  assert.deepEqual(check({transitions: [edge, {...back, at: edge.at}]}), {eligible: false});
+  // History before the stop or after the successor started is out of scope.
+  assert.deepEqual(check({transitions: [{...back, at: "03"}, edge, {...back, at: "00"}]}), {eligible: true});
   const host = {kind: "a", executable: "built-in"};
   const timeout = {schema_version: "loopx_turn_host_failure_v0", kind: "executor_timeout", attempt: 1,
     retryable: true, retry: {strategy: "same_configuration", max_attempts: 2, backoff_seconds: 5}};
